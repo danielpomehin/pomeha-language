@@ -1,0 +1,4 @@
+PROMPT.md | Initializer task: study files, ask user questions, output one patch creating PROJECT.md and summaries file.
+META.md | Run metadata: output patch file start-1.patch; summaries file AI_CONTEXT/summaries/T0-1.txt.
+AI_CONTEXT/README.md | AI rules: reading order, ask all questions at once, unified diff patch format, summaries one line per file.
+AI_CONTEXT/INDEX.md | Generated index; currently empty, no entries.
