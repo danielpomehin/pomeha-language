@@ -1,7 +1,6 @@
-Record settled decisions in PROJECT.md: QEMU+OVMF as test infrastructure, Linux x86_64 as a second compiler target, syntax chosen by AI per project goals.
-Review and lock the four design docs; record changes.
-Design AST node layout and memory model from the locked syntax.
-Implement the lexer per docs/syntax.md with C unit tests.
-Implement the parser with an AST dump command for inspection.
-Semantic checks, then codegen for the UEFI target; first runnable .efi in QEMU.
-Add the Linux x86_64 target.
+- Context upkeep: append T6/T7 outcomes to LOG.md, remove done items from BACKLOG.md.
+- Implement the lexer per docs/syntax.md and the T6 token/type layout, with C unit tests.
+- Implement the parser producing the T6 AST, with an AST dump command for inspection.
+- Semantic checks per the locked docs.
+- Codegen for the UEFI target; first runnable .efi in QEMU (pmemsave check per docs/testing.md).
+- Add the Linux x86_64 target (ELF64 SysV writer).

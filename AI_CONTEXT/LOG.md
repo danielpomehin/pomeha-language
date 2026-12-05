@@ -2,3 +2,7 @@ T1 Language syntax v0.1
 T2 Compiler pipeline and module layout
 T3 Backend strategy
 T4 Build script and test approach
+T5 Four design docs reviewed and locked v0.1 (2026-12-05)
+T5 Review and lock the four design docs
+T6 AST node layout and memory model
+T7 Sync README.md with the locked v0.1 docs

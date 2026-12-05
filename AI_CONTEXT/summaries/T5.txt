@@ -1,0 +1,7 @@
+docs/syntax.md | Locked v0.1; targets stated; == and != now defined on bool per 4.2 byte semantics.
+docs/architecture.md | Locked v0.1; PE32+ naming; codegen callee-saved sets exclude RBP; OS-services row matches stubs; TBD removed.
+docs/backend.md | Locked v0.1; UEFI first (section 6), Linux second (section 7); entry stubs fixed to fn main() -> i32; .bss removed.
+docs/testing.md | Locked v0.1; v0.1-observable checks: UEFI result address via pmemsave, Linux exit code; QEMU command boots the image.
+AI_CONTEXT/PROJECT.md | T5 marked done; backend approach recorded as confirmed at the doc lock review.
+AI_CONTEXT/LOG.md | Appended the T5 lock line.
+AI_CONTEXT/summaries/T5.txt | This file: per-file summaries for T5.
