@@ -1,0 +1,2 @@
+docs/syntax.md | pomeha v0.1 syntax spec: full EBNF grammar, operator semantics, zero-implicit rules, annotated example, out-of-scope list.
+AI_CONTEXT/summaries/T1.txt | T1 summaries: syntax spec and this summaries file.

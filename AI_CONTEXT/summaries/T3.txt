@@ -1,0 +1,2 @@
+docs/backend.md | Backend strategy: direct x86_64 machine-code emission, one fixup pass, ELF64 (SysV) and PE32+ (MS x64) writers, ABI descriptors.
+AI_CONTEXT/summaries/T3.txt | T3 summaries: backend strategy doc and this summaries file.

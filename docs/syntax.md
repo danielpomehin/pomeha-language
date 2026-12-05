@@ -1,0 +1,567 @@
+# pomeha v0.1 — Language Syntax
+
+Normative syntax definition for pomeha v0.1 (task T1). One choice per construct, no alternatives. Compile target: x86_64. Source files: ASCII, extension `.pomeha`.
+
+## 1. Design rules
+
+Priorities, in order (PROJECT.md): 1 minimal memory, 2 speed, 3 explicitness, 4 AI-assisted development, 5 minimal core.
+
+- R1 — One obvious way per construct. No alternatives, no sugar, no overloading.
+- R2 — Fully explicit. No implicit conversions, no implicit initialization, no implicit dereference, no implicit address-of, no array decay, no truthiness, no inference for typed values. The checklist in §11 is binding.
+- R3 — Small regular keyword set: 12 keywords, 9 reserved type names (§3.3).
+- R4 — Control flow exists only in `if`, `while`, `break`, `continue`, `return`. Operators never branch: no short-circuit, no reordering (§8.3, §8.4).
+- R5 — Core semantics are fully defined; nothing is unspecified or undefined. The only platform-dependent behaviors are listed in §8.5 and are fixed for x86_64.
+
+## 2. Program structure and entry point
+
+- A program is the set of `.pomeha` files passed to one compiler invocation. They share one flat namespace for all functions and all globals. Declaration order is irrelevant; the compiler resolves names in two passes. Duplicate top-level names are a compile error.
+- A file is a sequence of top-level items: function definitions (§6) and global `let` declarations (§5). Nothing else may appear at top level. Functions cannot be nested.
+- Entry point: the program contains exactly one function named `main`, with exactly the signature `fn main() -> i32`. Its result is the exit code. Otherwise `main` is an ordinary function.
+- There is no startup code written in pomeha and no initialization phase: globals are compile-time initialized data (§5), and the first pomeha code that executes is `main`.
+
+## 3. Lexical syntax
+
+### 3.1 Whitespace and comments
+
+- Whitespace: space, tab, CR, LF. Any run of it separates tokens and is otherwise ignored.
+- Comment: `//` up to the next LF or the end of file. Comment contents are ignored. There are no block comments.
+
+### 3.2 Identifiers
+
+- Syntax: `[A-Za-z_][A-Za-z0-9_]*`, ASCII only, case-sensitive, no length limit.
+- Reserved: the 12 keywords and 9 type names of §3.3 cannot be used as identifiers.
+- Conventions (not enforced): `snake_case` for functions, variables, parameters and mutable globals; `UPPER_SNAKE_CASE` for immutable globals.
+
+### 3.3 Reserved words
+
+- Keywords: `as break continue else false fn if let mut return true while`
+- Primitive type names: `bool i8 i16 i32 i64 u8 u16 u32 u64`
+- `true` and `false` are the boolean literals (§8.2).
+
+### 3.4 Integer literals
+
+- Decimal: `[0-9]+`. Hexadecimal: `0x` followed by `[0-9a-fA-F]+`. Binary: `0b` followed by `[01]+`. At least one digit is required after `0x` and `0b`; the prefixes are lowercase, hex digits may be either case.
+- No sign (unary `-` is an operator), no suffixes, no underscores, no octal.
+- A literal has no type of its own; §8.6 fixes how literals are typed.
+
+### 3.5 Symbols
+
+`( ) { } [ ] , ; : -> = == != < <= > >= + - * / % << >> & | ^ ~ !`
+
+### 3.6 Token rules
+
+- Maximal munch: the longest match wins. `->` is one token; `a>>b` lexes `a`, `>>`, `b`.
+- Keyword and type-name recognition precedes identifier classification (exact match).
+- A character that cannot start any token is a lexical error.
+
+## 4. Types
+
+### 4.1 Integer types
+
+Fixed width, two's complement, little-endian target.
+
+| type | bytes | align | signed range | unsigned range |
+|---|---|---|---|---|
+| i8 | 1 | 1 | -128 .. 127 | — |
+| i16 | 2 | 2 | -32768 .. 32767 | — |
+| i32 | 4 | 4 | -2147483648 .. 2147483647 | — |
+| i64 | 8 | 8 | -9223372036854775808 .. 9223372036854775807 | — |
+| u8 | 1 | 1 | — | 0 .. 255 |
+| u16 | 2 | 2 | — | 0 .. 65535 |
+| u32 | 4 | 4 | — | 0 .. 4294967295 |
+| u64 | 8 | 8 | — | 0 .. 18446744073709551615 |
+
+### 4.2 bool
+
+1 byte, alignment 1. Values `false` (byte 0) and `true` (byte 1). Typed operations produce only 0/1. A byte written through a cast pointer can be anything; then: a byte of 0 means false, anything else means true when used as a condition or by `!`; `==` and `!=` compare bytes; `&`, `|`, `^` combine bytes bitwise.
+
+### 4.3 Pointer `*T`
+
+8 bytes, alignment 8, for any T. A raw address: no metadata, no null value of its own (§9), no lifetime tracking, no const/mut qualification.
+
+### 4.4 Fixed-size array `[N]T`
+
+N is an integer literal >= 1; T is any type. Size N·size(T), alignment of T, elements contiguous with no padding between them, no length field. Array-of-array types compose (`[2][3]u8`).
+
+### 4.5 Nothing else
+
+No usize/isize, no floats, no char, no strings, no named or composite types in v0.1 (§13).
+
+## 5. Variables and bindings
+
+- Local binding: `let name: T = expr;` (immutable) or `let mut name: T = expr;` (mutable). The type annotation and the initializer are both mandatory. The initializer's type must be exactly T (literal fit per §8.6 applies).
+- An immutable binding can never be assigned after initialization. Assignment (§7.2) is allowed only to `mut` locals, `mut` globals, and through pointers.
+- Scope: from the declaration to the end of the enclosing block.
+- No shadowing: inside one function all local names — parameters included — are unique. Redeclaration in any nested block is a compile error.
+- Parameters are immutable bindings; `mut` on a parameter does not exist.
+- Globals use the same syntax at top level. The initializer must be a constant initializer (§6.3): computed at compile time, stored as initialized data. There is no zero-fill, no BSS, no default values, no runtime initialization pass.
+- Unused bindings are allowed; v0.1 defines no warnings.
+
+## 6. Functions
+
+### 6.1 Definition
+
+`fn name(p0: T0, p1: T1) -> R { ... }`. The parameter list may be empty. Omitting `-> R` makes the function void. A body is a block of statements (§7).
+
+### 6.2 Return
+
+- `return expr;` in a value-returning function, with expr type exactly R; `return;` in a void function. The other form is a compile error in each case.
+- Body termination (checked by the compiler, purely structural): a block is terminated if its last statement is a `return`, or an `if` statement with an `else` where both blocks are terminated. A function body must be terminated. A `while` never terminates a body. There is no reachability analysis; unreachable code is allowed.
+- Reaching the closing brace of a terminated body is impossible; there is no implicit return anywhere.
+
+### 6.3 Constant initializer (globals)
+
+An expression built only from: integer literals, `true`/`false`, unary `-` and `~`, parentheses, binary `+ - * / % << >> & | ^`, `as` casts, and array literals of constant initializers. It is evaluated at compile time in unbounded integer arithmetic; each `as` applies the §8.7 rule; division or modulo by zero and a negative shift count are compile errors. The result must fit the declared global type; an array global requires exactly N constant elements of its element type.
+
+### 6.4 Calls
+
+`name(expr0, expr1)`. Argument types must exactly match parameter types (literals fit per §8.6). Arguments evaluate left to right (§8.3). Only top-level function names are callable; functions are not values.
+
+### 6.5 Call statement
+
+`name(expr, ...);` used as a statement. A returned value, if any, is discarded. A void function can appear only as a call statement, never inside an expression.
+
+### 6.6 Recursion
+
+Allowed by name, including mutual recursion; no syntax is involved.
+
+## 7. Statements
+
+The complete statement set: `let`, assignment, `if`, `while`, `return`, `break`, `continue`, call statement. There are no expression statements, no bare blocks, no labels.
+
+### 7.1 if
+
+`if cond { ... } else { ... }`. `else` is optional and must be followed by a block. `cond` must be bool. Braces are always mandatory. There is no `else if`; write a nested `if` inside the `else` block.
+
+### 7.2 Assignment
+
+`lvalue = expr;`. Lvalue forms: a variable name, `*p`, `a[i]`, and compositions with explicit parentheses (`**p`, `(*p)[i]`, `*a[i]`, `a[i][j]`; grammar §12.2, rule `lvalue`). The lvalue type must be exactly the expr type. Assignment is a statement, not an expression: it yields no value and cannot chain.
+
+### 7.3 while
+
+`while cond { ... }`. `cond` must be bool; braces mandatory. `break` exits the innermost `while`; `continue` jumps to its condition. Both are compile errors outside a loop.
+
+### 7.4 return
+
+See §6.2.
+
+## 8. Expressions and operators
+
+### 8.1 Precedence (highest first)
+
+| level | construct | associativity |
+|---|---|---|
+| 1 | postfix: `e[i]`, `f(args)` | left |
+| 2 | prefix unary: `- ~ ! * &` | — |
+| 3 | cast: `e as T` | left (chains) |
+| 4 | `* / %` | left |
+| 5 | `+ -` | left |
+| 6 | `<< >>` | left |
+| 7 | `< <= > >=` | left |
+| 8 | `== !=` | left |
+| 9 | `&` | left |
+| 10 | `^` | left |
+| 11 | `\|` | left |
+
+`as` binds tighter than every binary operator and looser than prefix unary. `&`, `^`, `|` sit below the comparisons, so combined conditions must be parenthesized: `(a < b) & (c < d)`. This table is the complete precedence story; there is no other rule.
+
+### 8.2 Typing of every operator
+
+- `+ - * / %`: two operands of the same integer type; result is that type. Not defined for bool or pointers.
+- `& | ^`: two operands of the same type, integer or bool; result is that type. On integers: bitwise. On bool: logical, eager (§8.4).
+- `<< >>`: two operands of the same integer type; result is that type.
+- `< <= > >=`: two integer operands of the same type; result bool.
+- `== !=`: two operands of the same type, both integer or both pointer with the same pointee type; result bool.
+- Unary `-`: signed integer only. Unary `~`: any integer, bitwise complement. Unary `!`: bool only, negation per §4.2. Unary `*`: pointer only, result is the pointee type. Unary `&`: lvalue only, result is `*T` for an operand of type T; applied to an array `a` it gives `*[N]T`.
+- `e[i]`: e is an array-typed expression; i is exactly u64 (an integer literal fits per §8.6); result is the element type. No bounds check (§8.5).
+- `f(args)`: §6.4.
+- Mixing bool with integers in any operator, assignment, argument, return or condition is a compile error. There is no truthiness: test integers with an explicit comparison (`x != 0`).
+
+### 8.3 Evaluation order
+
+Defined, always left to right. Binary operator: left operand, then right. Assignment: the right side, then the store. Call: arguments left to right. No operator skips, reorders, or short-circuits its operands.
+
+### 8.4 No short-circuit
+
+`&` and `|` on bool always evaluate both operands. Guarded access is written with nested ifs:
+
+```text
+if p == (0 as *u8) {
+    return -1;
+} else {
+    if *p == wanted {
+        return 1;
+    }
+}
+return 0;
+```
+
+### 8.5 Defined behavior (no undefined behavior)
+
+The complete list of runtime edge rules; everything else is mathematically defined.
+
+- Integer arithmetic, unary minus and casts wrap modulo 2^width (two's-complement wraparound). Overflow never traps.
+- Shift counts are taken modulo the operand width: `x << 40` on a u32 shifts by 8. This is the x86_64 `shl`/`shr` behavior.
+- `/` or `%` with a zero divisor, and `i64 minimum / -1`, raise the x86_64 `#DE` hardware fault. Division truncates toward zero; `%` takes the sign of the dividend (`idiv`).
+- Dereferencing an invalid pointer faults via the platform. Indexing is unchecked; an out-of-range index corrupts memory.
+- Unaligned access through pointers is allowed; the language enforces no alignment.
+
+### 8.6 Integer literal typing
+
+The only context-driven typing rule. It applies to literal constants, never to typed values.
+
+- L1 Fit: in a position with an expected type T — initializer, assignment right side, argument, return value, array index — a literal must fit T and takes type T; otherwise compile error.
+- L2 Neighbor: in a binary operator, if one operand is a typed expression, a literal operand takes that operand's type (must fit).
+- L3 Constant folding: a subexpression containing only literals, unary `-`/`~`, the constant operators `+ - * / % << >> & | ^`, parentheses and `as` casts is evaluated in unbounded integers (each `as` applies §8.7) and must fit the expected type of the whole subexpression; with no expected type it is i64 and must fit.
+- L4 Default: a literal with no expected type and no typed neighbor is i64.
+- A `-` immediately before an integer literal forms a negative constant; the negated value must fit. This is the only way to write the i64 minimum.
+
+### 8.7 Casts: `expr as T`
+
+- Allowed: T integer or pointer; expr integer or pointer. bool never participates in casts.
+- One rule: interpret the source value as an unbounded signed integer; the result is that value modulo 2^width(T), stored in T. A pointer has width 64. Widening from a signed type sign-extends, from an unsigned type zero-extends; narrowing keeps the low bits; integer to pointer takes the value mod 2^64; pointer to integer takes the address; pointer to pointer keeps the bits.
+- Examples:
+
+| expression | result on x86_64 |
+|---|---|
+| `300 as u8` | 44 |
+| `-1 as u8` | 255 |
+| `-1 as i16` | -1 |
+| `65535 as i16` | -1 |
+| `0xB8000 as *u8` | pointer to address 0xB8000 |
+| `p as u64`, p: *u8 | the address as an integer |
+| `x as u64 as *u8` | chained casts, left to right |
+
+- These are the only conversions in the language. Typed values never convert implicitly anywhere (§11).
+
+## 9. Pointers
+
+- `*T` is the only pointer form: no const/mut variants, no references, no function pointers.
+- No null literal: write `0 as *T`; test with `p == (0 as *T)`.
+- No pointer arithmetic: `p + 1` is a type error. Compute the address in u64 and cast: `(p as u64 + 8) as *T`.
+- No implicit dereference: indexing through a pointer to array is written `(*p)[i]`.
+- Dereference reads and writes raw memory, unchecked (§8.5). Pointers to dead locals are possible; memory safety is the programmer's job by design.
+
+## 10. Arrays
+
+- `[N]T` is plain contiguous storage (§4.4), created with an array literal: `let a: [N]T = [e0, e1];` — exactly N elements, each exactly T (literals fit per §8.6).
+- An array literal is allowed only as the initializer of an array-typed binding.
+- Element access `a[i]` and element assignment: i is exactly u64, unchecked (§8.5).
+- Arrays are storage, not values: they cannot be assigned, passed as arguments, or returned. Pass a pointer instead: `&a` is `*[N]T`, `&a[i]` is `*T`; index through it as `(*pa)[i]`. There is no decay.
+- No `.len`, no bounds queries, no slices (§13).
+
+## 11. Zero implicit behavior — binding checklist
+
+Every line is a compiler guarantee; a program relying on anything else is rejected.
+
+1. No implicit conversions — only `as` converts, only where §8.7 allows; typed values never convert in assignments, arguments, returns, comparisons, operators or indices.
+2. No implicit initialization — every binding has a mandatory explicit initializer; globals are compile-time data; no zero-fill, no default values.
+3. No implicit dereference or address-of — `*` and `&` are always written.
+4. No truthiness — conditions are bool, exactly.
+5. No implicit return — every function body is explicitly terminated (§6.2).
+6. No inference — every binding and signature is fully annotated; literal constants follow the defined fit rules of §8.6 and never retype typed values.
+7. No overloading — every name and operator has exactly one meaning.
+8. No hidden control flow — operators never branch (§8.3, §8.4); control flow is only `if`/`while`/`break`/`continue`/`return`.
+9. No unspecified or undefined core behavior — §8.5 lists every runtime edge rule.
+
+## 12. EBNF grammar
+
+Notation: `=` defines, `;` ends a rule, `|` alternates, `{ }` zero-or-more, `[ ]` optional, `( )` grouping, `"..."` terminal, `(* ... *)` comment, `"a".."z"` inclusive character range.
+
+### 12.1 Lexical grammar
+
+```ebnf
+(* ---------- lexical ---------- *)
+source            = { whitespace | comment | token } ;
+whitespace        = " " | "\t" | "\r" | "\n" ;
+comment           = "//" { comment_char } ;
+comment_char      = ascii_byte - "\n" ;
+ascii_byte        = (* any byte 0x00..0x7F *) ;
+
+token             = keyword | primitive_type_name | identifier | integer_literal | symbol ;
+
+keyword           = "as" | "break" | "continue" | "else" | "false" | "fn" | "if"
+                  | "let" | "mut" | "return" | "true" | "while" ;
+primitive_type_name
+                  = "bool" | "i8" | "i16" | "i32" | "i64"
+                  | "u8" | "u16" | "u32" | "u64" ;
+identifier        = ident_start { ident_char } ;
+ident_start       = "A".."Z" | "a".."z" | "_" ;
+ident_char        = ident_start | "0".."9" ;
+
+integer_literal   = decimal_literal | hex_literal | binary_literal ;
+decimal_literal   = decimal_digit { decimal_digit } ;
+hex_literal       = "0x" hex_digit { hex_digit } ;
+binary_literal    = "0b" binary_digit { binary_digit } ;
+decimal_digit     = "0".."9" ;
+hex_digit         = decimal_digit | "a".."f" | "A".."F" ;
+binary_digit      = "0" | "1" ;
+
+symbol            = "(" | ")" | "{" | "}" | "[" | "]" | "," | ";" | ":"
+                  | "->" | "=" | "==" | "!=" | "<" | "<=" | ">" | ">="
+                  | "+" | "-" | "*" | "/" | "%" | "<<" | ">>"
+                  | "&" | "|" | "^" | "~" | "!" ;
+```
+
+### 12.2 Syntactic grammar
+
+```ebnf
+(* ---------- syntactic ---------- *)
+program           = { top_level_item } ;
+top_level_item    = function_definition | global_let ;
+
+function_definition
+                  = "fn" identifier "(" [ parameter_list ] ")"
+                    [ return_clause ] block ;
+parameter_list    = parameter { "," parameter } ;
+parameter         = identifier ":" type ;
+return_clause     = "->" type ;
+
+global_let        = "let" [ "mut" ] identifier ":" type "=" const_initializer ";" ;
+const_initializer = const_expression | const_array ;
+const_array       = "[" const_initializer { "," const_initializer } "]" ;
+(* const_expression is an `expression` (below) restricted to: integer_literal,
+   boolean_literal, unary "-" and "~", parentheses, the binary operators
+   "+ - * / % << >> & | ^", and "as" casts. No identifiers, calls, indexing,
+   deref or address-of. Evaluated at compile time (Section 6.3). *)
+const_expression  = expression ;
+
+block             = "{" { statement } "}" ;
+statement         = let_statement | assignment | if_statement | while_statement
+                  | return_statement | break_statement | continue_statement
+                  | call_statement ;
+let_statement     = "let" [ "mut" ] identifier ":" type "=" expression ";" ;
+assignment        = lvalue "=" expression ";" ;
+if_statement      = "if" expression block [ "else" block ] ;
+while_statement   = "while" expression block ;
+return_statement  = "return" [ expression ] ";" ;
+break_statement   = "break" ";" ;
+continue_statement= "continue" ";" ;
+call_statement    = identifier "(" [ argument_list ] ")" ";" ;
+argument_list     = expression { "," expression } ;
+
+lvalue            = "*" lvalue | lvalue_base { index_suffix } ;
+lvalue_base       = identifier | "(" lvalue ")" ;
+index_suffix      = "[" expression "]" ;
+
+expression        = bitwise_or ;
+bitwise_or        = bitwise_xor { "|" bitwise_xor } ;
+bitwise_xor       = bitwise_and { "^" bitwise_and } ;
+bitwise_and       = equality { "&" equality } ;
+equality          = relational { ( "==" | "!=" ) relational } ;
+relational        = shift { ( "<" | "<=" | ">" | ">=" ) shift } ;
+shift             = additive { ( "<<" | ">>" ) additive } ;
+additive          = multiplicative { ( "+" | "-" ) multiplicative } ;
+multiplicative    = cast { ( "*" | "/" | "%" ) cast } ;
+cast              = unary { "as" type } ;
+unary             = unary_operator unary | postfix ;
+unary_operator    = "-" | "~" | "!" | "*" | "&" ;
+postfix           = primary { index_suffix | call_suffix } ;
+call_suffix       = "(" [ argument_list ] ")" ;
+primary           = identifier | integer_literal | boolean_literal
+                  | array_literal | parenthesized ;
+boolean_literal   = "true" | "false" ;
+array_literal     = "[" expression { "," expression } "]" ;
+parenthesized     = "(" expression ")" ;
+
+type              = { "*" } type_body ;
+type_body         = primitive_type_name | array_type ;
+array_type        = "[" integer_literal "]" type ;
+```
+
+### 12.3 Parser notes
+
+- The grammar is LL: plain recursive descent works; each rule maps to one function; the §8.1 ladder is encoded by the expression rules.
+- Statement dispatch on one lookahead token: `let if while return break continue` start their statements; an identifier followed by `(` is a call statement; an identifier followed by anything else, or a leading `*` or `(` (as in `(*p)[i] = ...`), starts an assignment; anything else is an error.
+- `*`, `&`, `-` are prefix unary in expressions; `*` is also a type prefix; position decides (after `:`, `->` and `as` a type is expected).
+- The grammar deliberately accepts some forms the checker rejects (calling a variable, casting to an array or bool, indexing a non-array). The checker rules are §5–§10; the grammar is complete for lexing and parsing, the type system is specified in prose.
+
+## 13. Out of scope for v0.1
+
+Permanently excluded (PROJECT.md): FFI and C interop, inline or external assembly, bindings to other languages, third-party dependencies, implicit conversions in any form.
+
+Deferred (may be proposed later, one construct at a time, each justified against priorities 1–3):
+
+- Types: usize/isize, floating point, char, strings and string literals, struct/enum/union/named types, type aliases, slices, function pointers, tuples.
+- Conversions: casts to or from bool, any new implicit conversion.
+- Control flow: `else if`, `for` and `do-while` loops, goto and labels, `switch`/`match`, expression statements, bare blocks, labeled `break`/`continue`.
+- Operators: `&&` and `||` (short-circuit forms), compound assignment (`+=` and friends), `++`/`--`, operator overloading, user-defined operators.
+- Functions: overloading, default/named/variadic parameters, multiple return values, closures, first-class functions, attributes, macros.
+- Memory: volatile and atomic operations, memory-ordering control, alignment control, allocators, bounds checking modes.
+- Organization: modules, imports, namespaces, separate compilation units, headers.
+- Misc: `const` items (immutable globals cover constants), `sizeof`/`typeof`, generics, reflection, exceptions/panics/unwinding, defer/RAII, trailing commas, underscore separators, literal suffixes, octal literals, block comments, non-ASCII source, type inference, shadowing, deferred or uninitialized declarations, a null literal, `.len`, array assignment/passing/return, pointer arithmetic, pointer subtraction and ordering.
+
+## 14. Rationale (priorities 1–3)
+
+Every included construct, against P1 memory, P2 speed, P3 explicitness.
+
+| construct | decision | justification |
+|---|---|---|
+| integer types | 8 fixed-width primitives only | P1 exact storage; P2 native register arithmetic; P3 width visible at every use |
+| bool | distinct 1-byte type | P1 one byte; P3 conditions type-checked, no truthiness |
+| pointers | single raw `*T`, unchecked | P1 8 bytes, zero metadata; P2 no checks; P3 deref and address-of always explicit |
+| arrays | `[N]T`, no header, no decay | P1 exactly N·size(T); P2 direct indexing; P3 `&` required to make a pointer |
+| initialization | mandatory initializer, no zero-fill | P1 no init code; P2 no hidden startup work; P3 no implicit init |
+| mutability | immutable `let`, explicit `mut` | P3 mutability visible at declaration; zero runtime cost |
+| casts | one `as`, one modular rule | P3 single defined rule, no UB; P2 maps to mov/movsx/movzx |
+| arithmetic | two's-complement wraparound | P2 hardware-native, no traps or checks; P3 fully defined |
+| shifts | count modulo width | P2 hardware-native; P3 defined |
+| bool logic | eager `&`, `^`, `\|` on bool, no `&&`/`\|\|` | P3 operators never branch; P2 no hidden control flow in codegen; one regular operator set |
+| control flow | if/while/break/continue/return, mandatory braces | P3 no dangling-else, no hidden exits; minimal grammar |
+| functions | one form, immutable params, no overloading | P3 one meaning per name; small regular shape for AI authors |
+| termination | structural return rule (§6.2) | P3 no implicit return; P2 trivial compile-time check |
+| globals | constant initializers only | P3 no runtime init phase; P1/P2 data ready in the image |
+| namespace | flat, order-independent, two-pass | P3 no headers or prototypes to keep in sync; P2 resolution cost trivial |
+| indexing | u64 index, unchecked | P3 access width explicit; P2 native 64-bit addressing, no checks |
+| literals | fit-to-context constants (§8.6) | P3 typed values never convert; avoids cast noise; zero runtime cost |
+| comments | `//` only | minimal lexer surface |
+| identifiers | ASCII rule, 21 reserved words | predictable lexing; small reserved set |
+
+## 15. Annotated example program
+
+Every v0.1 construct appears at least once. The program parses and type-checks under this document.
+
+```pomeha
+// ============================================================
+// pomeha v0.1 - annotated example: every construct, one file.
+// ============================================================
+
+// ---- globals: "let" at top level, constant initializer only ----
+
+// Immutable global pointer: hex literal, explicit int -> pointer cast.
+let FB: *u8 = 0xB8000 as *u8;
+
+// Mutable global: initializer mandatory, no zero-fill.
+let mut POKED: u64 = 0;
+
+// Immutable global array: array literal, exactly 4 elements of u8.
+let MASK: [4]u8 = [1, 2, 4, 8];
+
+// Array of arrays with nested array literals.
+let GRID: [2][3]u8 = [[1, 2, 3], [4, 5, 6]];
+
+// ---- functions ----
+
+// Void function: no "->" clause; body ends with a bare "return;".
+// Parameters are immutable and always annotated.
+fn poke(addr: u64, byte: u8) {
+    let p: *u8 = addr as *u8;   // int -> pointer cast (value mod 2^64)
+    *p = byte;                  // deref as assignment target
+    return;
+}
+
+// Pointer to pointer: a "**u8" parameter, double deref writes the u8.
+fn clear_slot(slot: **u8) {
+    **slot = 0;
+    return;
+}
+
+// Counts set bits.
+fn bit_count(x: u32) -> u32 {
+    let mut n: u32 = 0;
+    let mut v: u32 = x;
+    while v != 0 {              // condition must be bool
+        n = n + (v & 1);        // & on integers: bitwise AND
+        v = v >> 1;             // shift right, count mod 32
+    }
+    return n;
+}
+
+// Signed ops: ~ ^ << on i16, eager | on bool, parens around comparisons.
+fn scramble(x: i16) -> i16 {
+    let a: i16 = ~x;                    // bitwise NOT, same width
+    let b: i16 = x ^ 0x00FF;            // xor with a hex literal
+    let c: i16 = x << 2;                // shift left, count mod 16
+    let d: bool = (a < 0) | (b > 0);    // eager |, no short-circuit
+    if d {
+        return c;
+    }
+    return a - b + c;                   // binary - and +, left-associative
+}
+
+// Truncating signed division: % takes the sign of the dividend.
+fn divmod(x: i32, y: i32) -> i32 {
+    let q: i32 = x / y;         // divisor 0 raises #DE (defined, x86_64)
+    let r: i32 = x % y;
+    return q + r;
+}
+
+// Relational operators with negative literal constants.
+fn clamp(x: i32) -> i32 {
+    if x <= -10 {
+        return -10;
+    }
+    if x >= 10 {
+        return 10;
+    }
+    return x;
+}
+
+// Narrowing and widening casts; all wrapping is mod 2^width.
+fn cast_demo(w: u32) -> u8 {
+    let small: u8 = w as u8;    // 70000 becomes 112 (mod 256)
+    let wide: i64 = w as i64;   // widening keeps the value
+    let back: u8 = wide as u8;  // narrowing keeps the low 8 bits
+    let mid: u16 = w as u16;    // mod 65536
+    let neg: i64 = -1;          // unary minus on a literal
+    let tiny: i8 = -128;        // minimum of i8
+    let lo: u8 = 0b11110000;    // binary literal
+    return small + back + neg as u8 + mid as u8 + tiny as u8 + lo;
+}
+
+// Loop with break and continue; indexing through a pointer to array.
+fn sum_row(row: *[4]u8) -> u32 {
+    let mut total: u32 = 0;
+    let mut i: u64 = 0;
+    while i < 4 {
+        if i == 1 {
+            i = i + 1;
+            continue;                    // skip element 1
+        }
+        if i == 3 {
+            break;                       // leave the loop
+        }
+        total = total + ((*row)[i] as u32);   // (*p)[i]: explicit deref
+        i = i + 1;
+    }
+    return total;
+}
+
+// ---- entry point ----
+
+// Exactly one main, exactly this signature; the i32 result is the exit code.
+fn main() -> i32 {
+    let mut cursor: *u8 = 0 as *u8;     // no null literal: cast from 0
+    if cursor == (0 as *u8) {           // pointer equality, same pointee
+        cursor = FB;                    // read an immutable global
+    }
+    *cursor = 0x2A;                     // raw store through the pointer
+
+    poke(FB as u64 + 1, 0x41);          // call statement: result discarded
+    POKED = POKED + 1;                  // mutable global assignment
+
+    let cell: u8 = 9;
+    let p: *u8 = &cell;                 // address-of a local
+    clear_slot(&p);                     // &p is **u8; cell is 0 afterwards
+
+    let n: u32 = bit_count(0xF0F0);     // 8 set bits; literal fits u32
+    let s: u32 = sum_row(&MASK);        // &MASK is *[4]u8
+    let g: u8 = GRID[0][2];             // indexes are u64 (literals fit)
+    let c: i32 = clamp(-25);            // -10
+    let cd: u8 = cast_demo(70000);
+
+    let mut ok: bool = true;
+    while ok {                          // while over a bool binding
+        ok = false;                     // runs exactly once
+    }
+
+    // Eager &, ! on bool; parentheses are mandatory around comparisons.
+    let flags_ok: bool = (n == 8) & (s == 5) & (c == -10) & !(g != 3);
+
+    if flags_ok {
+        return 0;
+    } else {
+        return 1;
+    }
+}
+```
