@@ -17,7 +17,7 @@ PROJECT, TASKS, LOG, BACKLOG, COUNTER = (CTX / n for n in
 OUT = ROOT / "_packs"
 SKIP = {".git", "node_modules", "__pycache__", ".venv", "venv", "dist", "build",
         "_packs", "target", ".idea", ".vscode"}
-SKIP_FILES = {"tools/ai.py", "USAGE.md", ".gitignore"}
+SKIP_FILES = {".gitignore"}
 MAX_BYTES = 200_000
 CHUNK_KB = 300
 rel = lambda p: Path(p).relative_to(ROOT).as_posix()
@@ -87,13 +87,16 @@ def parse_tasks():
         m = re.match(r"## (T\d+)[ \t]*(.*)", part)
         if not m:
             continue
-        fm = re.search(r"(?m)^Files:\s*(.*)$", part)
-        files = []
-        for f in (fm.group(1).split(",") if fm else []):
-            f = re.sub(r"\(new\)", "", f).strip()
-            if f and f != "-":
-                files.append(f)
-        tasks[m.group(1)] = {"title": m.group(2).strip(), "text": part.strip() + "\n", "files": files}
+        def paths(key):
+            fm = re.search(rf"(?m)^{key}:\s*(.*)$", part)
+            out = []
+            for f in (fm.group(1).split(",") if fm else []):
+                f = re.sub(r"\(new\)", "", f).strip()
+                if f and f != "-":
+                    out.append(f)
+            return out
+        tasks[m.group(1)] = {"title": m.group(2).strip(), "text": part.strip() + "\n",
+                             "files": paths("Files"), "read": paths("Read")}
     if not tasks:
         sys.exit("AI_CONTEXT/TASKS.md has no '## T<number> title' sections")
     return tasks
@@ -180,7 +183,11 @@ def pack_tasks(tasks, pending):
     for t in pending:
         meta = (f"Task id: {t}\nOutput patch file: {t}.patch\n"
                 f"Summaries file to create: AI_CONTEXT/summaries/{t}.txt\n")
-        make_zip(t, "work", tasks[t]["files"], meta, {"TASK.md": tasks[t]["text"]})
+        ctx = list(dict.fromkeys(tasks[t]["files"] + tasks[t]["read"]))
+        for f in ctx:
+            if not (ROOT / f).is_file() and f not in tasks[t]["files"]:
+                print(f"    WARNING: Read file not found: {f}")
+        make_zip(t, "work", ctx, meta, {"TASK.md": tasks[t]["text"]})
         print(f"    {t}: {tasks[t]['title']}  ->  save patch as AI_CONTEXT/patches/{t}.patch")
     print("Message for each: Follow PROMPT.md. Then run next.")
 

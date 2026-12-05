@@ -1,0 +1,2 @@
+docs/ast.md | T6 design: token struct, AST node kinds and C11 layouts, syntax v0.1 coverage table, static arena memory model.
+AI_CONTEXT/summaries/T6.txt | This file: T6 output summaries.

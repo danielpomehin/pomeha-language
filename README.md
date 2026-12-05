@@ -21,10 +21,10 @@ A minimal, fully explicit systems programming language for x86_64 bare metal —
 - 12 keywords, 9 primitive types: `bool`, `i8 i16 i32 i64`, `u8 u16 u32 u64`
 - Raw pointers `*T` and fixed-size arrays `[N]T`; no floats, strings, structs or generics
 - Everything explicit: mandatory type annotations and initializers, explicit `as` casts, explicit `*` and `&`, `bool` conditions, explicit `return`
-- No implicit conversions, no truthiness, no short-circuit, no shadowing, no overloading, no inference for typed values
+- No implicit conversions, no truthiness, no short-circuit (`&` `|` `^` on bool are eager; `==` `!=` on bool compare raw bytes), no shadowing, no overloading, no inference for typed values
 - Control flow only via `if` / `while` / `break` / `continue` / `return`; braces always mandatory
 - Defined semantics: two's-complement wraparound, shift counts modulo width, unchecked indexing; every platform-dependent edge rule is documented
-- Flat order-independent namespace, compile-time-initialized globals, entry point `fn main() -> i32`
+- Flat order-independent namespace, compile-time-initialized globals (no .bss, no zero-fill), entry point `fn main() -> i32` on both targets
 - ASCII sources, `.pomeha` extension, `//` comments
 
 ```pomeha
@@ -53,7 +53,7 @@ Four stages, one pass each: **lexer → parser → semantic → codegen**. A sta
 
 Codegen emits x86_64 machine code directly — the compiler is also the linker. No assembler, no object files, no external linker, no libc, no third-party dependencies anywhere in the compiler or its output.
 
-Two targets share one codegen; a target is an ABI descriptor plus a container writer:
+Two targets share one codegen — UEFI first, Linux second; a target is an ABI descriptor plus a container writer:
 
 | target | image | ABI |
 | --- | --- | --- |
@@ -82,8 +82,8 @@ Planned CLI (every argument required, no defaults):
 ## Testing
 
 - Unit: one small C test executable per compiler module, explicit assertions, no frameworks.
-- Integration (UEFI): compile a sample, boot the image in QEMU with OVMF, compare serial output.
-- Integration (Linux): run the produced executable natively, compare output and exit code.
+- Integration (UEFI): compile a sample, boot the image in QEMU with OVMF, read the sample's fixed result address back with the QEMU monitor (`pmemsave`); the serial log is for diagnosis only.
+- Integration (Linux): run the produced executable natively and check the exit code; v0.1 has no output facilities.
 
 QEMU and OVMF are test-only infrastructure and never enter any shipped artifact. Details: [docs/testing.md](docs/testing.md).
 
@@ -93,7 +93,7 @@ QEMU and OVMF are test-only infrastructure and never enter any shipped artifact.
 docs/         syntax.md, architecture.md, backend.md, testing.md
 src/          compiler sources (C11)
 tools/ai.py   driver for the AI-assisted development loop
-AI_CONTEXT/   project context: PROJECT.md, INDEX.md, BACKLOG.md, LOG.md, prompts, patches
+AI_CONTEXT/   project context: README.md, PROJECT.md, INDEX.md, BACKLOG.md, LOG.md, TASKS.md, summaries
 build.sh      build script
 USAGE.md      human-side instructions for the AI workflow
 ```
@@ -106,7 +106,7 @@ Development runs as a file-driven loop: `python tools/ai.py next` packs the rele
 
 - [docs/syntax.md](docs/syntax.md) — normative v0.1 syntax, type rules, EBNF grammar, annotated example
 - [docs/architecture.md](docs/architecture.md) — pipeline, module layout, diagnostics, target abstraction
-- [docs/backend.md](docs/backend.md) — instruction encoding, register policy, ELF64 and PE32+ emission
+- [docs/backend.md](docs/backend.md) — instruction encoding, register policy, PE32+ and ELF64 emission
 - [docs/testing.md](docs/testing.md) — test layers and how to run them
 
 ## Non-goals
