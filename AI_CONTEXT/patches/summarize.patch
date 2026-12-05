@@ -1,0 +1,11 @@
+diff --git a/AI_CONTEXT/summaries/T4-s.txt b/AI_CONTEXT/summaries/T4-s.txt
+new file mode 100644
+--- /dev/null
++++ b/AI_CONTEXT/summaries/T4-s.txt
+@@ -0,0 +1,6 @@
++AI_CONTEXT/BACKLOG.md | Next steps: lock design docs, design AST, implement lexer, parser, semantic checks, UEFI codegen, Linux x86_64 target.
++AI_CONTEXT/LOG.md | Task list T1-T4: language syntax v0.1, compiler pipeline and module layout, backend strategy, build script and test approach.
++AI_CONTEXT/PROJECT.md | pomeha project: explicit minimal systems language for UEFI x86_64 OS; priorities, zero dependencies, temporary C compiler, self-hosting; design phase.
++AI_CONTEXT/README.md | AI session rules: reading order, archive-only, batch questions in one message, git-style patch format, summaries file format.
++LICENSE | MIT License text, Copyright (c) 2026 Daniel Pomehin; standard permissions and no-warranty terms.
++README.md | Project overview: priorities, language v0.1 summary with example, compiler design and targets, build, testing, repo layout, AI workflow, docs, non-goals.
