@@ -1,6 +1,4 @@
-- Context upkeep: append T6/T7 outcomes to LOG.md, remove done items from BACKLOG.md.
-- Implement the lexer per docs/syntax.md and the T6 token/type layout, with C unit tests.
-- Implement the parser producing the T6 AST, with an AST dump command for inspection.
-- Semantic checks per the locked docs.
-- Codegen for the UEFI target; first runnable .efi in QEMU (pmemsave check per docs/testing.md).
-- Add the Linux x86_64 target (ELF64 SysV writer).
+Context upkeep after the batch: append the T9 outcome to LOG.md, remove done items from BACKLOG.md, refresh the stale "Pending" line in PROJECT.md status.
+Semantic checks per the locked docs (they consume the T9 AST).
+Codegen for the UEFI target; first runnable .efi in QEMU with the pmemsave check per docs/testing.md.
+Add the Linux x86_64 target (ELF64 SysV writer).
