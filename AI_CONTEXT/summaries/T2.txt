@@ -1,0 +1,2 @@
+docs/architecture.md | Compiler pipeline, src/ file layout, fail-fast diagnostics, UEFI/Linux target abstraction, zero-dependency rule, self-hosting note; AST deferred.
+AI_CONTEXT/summaries/T2.txt | T2 task summaries: lists docs/architecture.md and this file.
