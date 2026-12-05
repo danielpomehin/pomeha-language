@@ -1,3 +1,5 @@
+Status: locked v0.1 (2026-12-05)
+
 # pomeha compiler architecture
 
 Decision record for T2. Decides: the compiler pipeline, the `src/` module layout, the error reporting style, and the internal target abstraction. Everything syntax-specific (token structures, AST data structures, type rules) is explicitly out of scope here and follows syntax v0.1.
@@ -18,7 +20,7 @@ input .pomeha file
    v
 [4 codegen]   checked program -> x86_64 machine code bytes
    v
-target_uefi.c / target_linux.c: container writer assembles PE/COFF or ELF64 and writes the image   (IO, not a stage)
+target_uefi.c / target_linux.c: container writer assembles PE32+ or ELF64 and writes the image   (IO, not a stage)
 ```
 
 Rules:
@@ -27,6 +29,7 @@ Rules:
 - Stages exchange data only through their headers, in this order; no stage reads another stage's internals.
 - No optimizer in v0. A future optimization pass slots between semantic and codegen without changing any stage contract.
 - The output image is written once, at the very end, and only on full success; a failed run leaves no output file.
+- After stage 4 the backend finishes the image per docs/backend.md §2: section layout, one fixup patch pass, container serialization. These are backend steps after the pipeline, not stages.
 - Zero third-party dependencies at every stage: no libraries, no assembler, no external linker, no other-language tooling. The compiler emits machine code bytes and image containers itself.
 
 ## 2. src/ module layout
@@ -51,12 +54,12 @@ Rule: exactly one C file per pipeline stage; shared declarations in headers; the
 | src/codegen.c | stage 4: all x86_64 instruction selection and encoding; target-agnostic by construction |
 | src/target.h | the Target descriptor: ABI facts plus container writer interface (section 4) |
 | src/target.c | registry: target name -> descriptor; the only file that knows both target files exist |
-| src/target_uefi.c | UEFI x86_64: descriptor values + PE/COFF image writer + UEFI startup contract |
+| src/target_uefi.c | UEFI x86_64: descriptor values + PE32+ image writer + UEFI startup contract |
 | src/target_linux.c | Linux x86_64: descriptor values + ELF64 writer + raw-syscall startup contract |
 
 Notes:
 
-- `src/ast.h` does not exist yet. It is added when the AST is designed (deferred until syntax v0.1 is locked). No file above may depend on its contents; until then parser.h exposes only the parse entry point.
+- `src/ast.h` does not exist yet. It is added when the AST is designed (next design task; the syntax v0.1 lock unblocks it). No file above may depend on its contents; until then parser.h exposes only the parse entry point.
 - Token structures are syntax v0.1 material too and land in lexer.h; nothing else in the layout changes when they are defined.
 - Host contact is confined to four files: source.c (read input), target_uefi.c / target_linux.c (write output), diag.c (stderr), main.c (process exit). The compiler sources call no C library and no third-party code; the exact OS-level mechanism inside these files is fixed at implementation time and cannot leak into the pipeline or the targets.
 
@@ -71,7 +74,7 @@ Notes:
 
 ## 4. Target abstraction
 
-Goal: the same codegen serves UEFI x86_64 and Linux x86_64.
+Goal: the same codegen serves the two targets, stated identically in the design docs: first target UEFI x86_64 (PE32+), second Linux x86_64 (ELF64).
 
 Design: codegen.c owns all x86_64 instruction selection and encoding and never branches on the active target. It reads ABI facts from a const Target descriptor (src/target.h) and calls that descriptor's container writers. Adding a target means adding one descriptor plus one container writer file; codegen.c and every other stage stay unchanged.
 
@@ -82,12 +85,12 @@ Descriptor contents:
 | name | explicit CLI selection (`--target`) | uefi | linux |
 | argument registers, in order | integer argument passing | RCX, RDX, R8, R9 | RDI, RSI, RDX, RCX, R8, R9 |
 | return register | integer return value | RAX | RAX |
-| callee-saved set | registers codegen preserves across calls | RBX, RBP, RDI, RSI, R12-R15 | RBX, RBP, R12-R15 |
+| callee-saved set | registers codegen preserves across calls | RBX, RDI, RSI, R12-R15 | RBX, R12-R15 |
 | stack alignment | alignment codegen must keep | 16 bytes | 16 bytes |
 | home space | caller-provided slots for register arguments | 32 bytes (MS x64 shadow space) | 0 |
-| container | image format the writer emits | PE/COFF EFI application | ELF64 static executable, no interpreter |
+| container | image format the writer emits | PE32+ EFI application (.efi) | ELF64 static executable, no interpreter |
 | entry contract | state at the entry point | ImageHandle in RCX, SystemTable in RDX, called by firmware | kernel ABI at process start: argc/argv/envp on the stack |
-| OS services | what the emitted startup stub uses | boot services via SystemTable (memory: AllocatePool) | raw kernel syscalls (memory: mmap/brk; exit) |
+| OS services | what the emitted startup stub uses | none: the stub only calls the entry and returns | one raw kernel syscall: exit_group |
 
 Rules:
 
@@ -95,7 +98,7 @@ Rules:
 - There is no default target: a run without an explicit `--target` is an error (explicitness over convenience).
 - RSP is managed by prologue/epilogue only. SIMD/XMM handling is not decided here; it will be carried in the descriptor the same way once needed.
 - Each target owns its startup contract; the entry sequence it requires is emitted from the descriptor, not hardcoded in codegen.c.
-- Machine code lives in per-section growable byte buffers in codegen.c; the container writers turn the sections into PE or ELF images. Byte-level container details are implementation-time and live inside the target files.
+- Machine code lives in per-section growable byte buffers in codegen.c; the container writers turn the sections into PE or ELF images. The byte-level container layout is decided in docs/backend.md (§6, §7) and implemented inside the target files.
 
 ## 5. Self-hosting path (note only)
 
@@ -108,9 +111,8 @@ No bootstrap tooling, no self-hosting features, and no design effort are spent n
 
 ## 6. Explicitly deferred
 
-- AST data structures (src/ast.h): after syntax v0.1 is locked.
-- Token definitions (lexer.h contents): with syntax v0.1.
+- AST data structures (src/ast.h): next design task; unblocked by the v0.1 doc lock.
+- Token definitions (lexer.h contents): fixed by docs/syntax.md; written with the lexer.
 - Semantic rule set and type system: language design tasks, not architecture.
 - Optimization passes: absent in v0; would slot between semantic and codegen.
-- Build system and test approach: TBD per PROJECT.md.
-- Byte-level PE/ELF layout and startup stubs: implementation time, inside the target files.
+- Byte-level PE32+/ELF64 layout and startup stubs: decided in docs/backend.md §6-§7; implemented inside the target files.

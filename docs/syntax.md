@@ -1,6 +1,8 @@
+Status: locked v0.1 (2026-12-05)
+
 # pomeha v0.1 — Language Syntax
 
-Normative syntax definition for pomeha v0.1 (task T1). One choice per construct, no alternatives. Compile target: x86_64. Source files: ASCII, extension `.pomeha`.
+Normative syntax definition for pomeha v0.1 (task T1). One choice per construct, no alternatives. Compile target: x86_64. Compiler targets, stated identically in all design docs: first target UEFI x86_64 (PE32+), second Linux x86_64 (ELF64), QEMU+OVMF test-only (docs/backend.md, docs/testing.md). Source files: ASCII, extension `.pomeha`.
 
 ## 1. Design rules
 
@@ -171,7 +173,7 @@ See §6.2.
 - `& | ^`: two operands of the same type, integer or bool; result is that type. On integers: bitwise. On bool: logical, eager (§8.4).
 - `<< >>`: two operands of the same integer type; result is that type.
 - `< <= > >=`: two integer operands of the same type; result bool.
-- `== !=`: two operands of the same type, both integer or both pointer with the same pointee type; result bool.
+- `== !=`: two operands of the same type — both integer, both bool, or both pointer with the same pointee type; result bool. On bool the raw bytes are compared (§4.2).
 - Unary `-`: signed integer only. Unary `~`: any integer, bitwise complement. Unary `!`: bool only, negation per §4.2. Unary `*`: pointer only, result is the pointee type. Unary `&`: lvalue only, result is `*T` for an operand of type T; applied to an array `a` it gives `*[N]T`.
 - `e[i]`: e is an array-typed expression; i is exactly u64 (an integer literal fits per §8.6); result is the element type. No bounds check (§8.5).
 - `f(args)`: §6.4.

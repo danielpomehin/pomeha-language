@@ -3,8 +3,8 @@
 LICENSE | 21 | MIT License text, Copyright (c) 2026 Daniel Pomehin; standard permissions and no-warranty terms.
 README.md | 118 | Project overview: priorities, language v0.1 summary with example, compiler design and targets, build, testing, repo layout, AI workflow, docs, non-goals.
 build.sh | 8 | POSIX sh; compiles all src/*.c with cc -std=c11 -O2 into build/pomeha; no make or third-party tools.
-docs/architecture.md | 116 | Compiler pipeline, src/ file layout, fail-fast diagnostics, UEFI/Linux target abstraction, zero-dependency rule, self-hosting note; AST deferred.
-docs/backend.md | 137 | Backend strategy: direct x86_64 machine-code emission, one fixup pass, ELF64 (SysV) and PE32+ (MS x64) writers, ABI descriptors.
-docs/syntax.md | 567 | pomeha v0.1 syntax spec: full EBNF grammar, operator semantics, zero-implicit rules, annotated example, out-of-scope list.
-docs/testing.md | 47 | Test approach: host C unit tests per module; UEFI integration in QEMU+OVMF; native Linux target; QEMU/OVMF test-only.
+docs/architecture.md | 118 | Locked v0.1; PE32+ naming; codegen callee-saved sets exclude RBP; OS-services row matches stubs; TBD removed.
+docs/backend.md | 140 | Locked v0.1; UEFI first (section 6), Linux second (section 7); entry stubs fixed to fn main() -> i32; .bss removed.
+docs/syntax.md | 569 | Locked v0.1; targets stated; == and != now defined on bool per 4.2 byte semantics.
+docs/testing.md | 51 | Locked v0.1; v0.1-observable checks: UEFI result address via pmemsave, Linux exit code; QEMU command boots the image.
 src/main.c | 5 | Compiler entry placeholder; empty main returns 0; no includes, zero dependencies.

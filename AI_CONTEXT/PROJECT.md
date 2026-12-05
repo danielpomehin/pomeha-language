@@ -14,7 +14,8 @@
 ## Status
 - Design phase. No compiler, runtime, stdlib or `.pomeha` sources exist yet.
 - Design tasks T1-T4 done: docs/syntax.md (language v0.1), docs/architecture.md, docs/backend.md, docs/testing.md, build.sh, src/main.c (placeholder).
-- Pending: review and lock the four design docs (T5), then AST design and lexer.
+- T5 done: the four design docs reviewed as one set, inconsistencies fixed in place, locked v0.1 (2026-12-05).
+- Pending: AST design and lexer.
 
 ## Stack
 - Compiler first written in C (dependency-free), later self-hosted: rewritten in pomeha.
@@ -42,7 +43,7 @@
 ## Key decisions
 - Compiler must produce freestanding x86_64 code with no other-language tooling involved.
 - Settled: test infrastructure is QEMU+OVMF (test-only); Linux x86_64 is the second compiler target, UEFI x86_64 bare metal is the first; language syntax v0.1 chosen by AI per project goals, spec in docs/syntax.md.
-- Backend approach drafted in docs/backend.md (direct x86_64 machine-code emission, one fixup pass, ELF64 SysV and PE32+ MS x64 writers); to be confirmed at the doc lock review.
+- Backend approach confirmed at the T5 doc lock review: docs/backend.md locked — direct x86_64 machine-code emission, one fixup pass, PE32+ MS x64 writer for UEFI (first target) and ELF64 SysV writer for Linux (second target); no .bss; entry is `fn main() -> i32` on both targets.
 - Explicitness wins over convenience, except where it hurts performance or memory.
 - Self-hosting is the long-term path; the C compiler is temporary.
 - Minimal-core composition: open, settled incrementally feature by feature against priorities 1-2.
