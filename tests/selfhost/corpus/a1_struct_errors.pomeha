@@ -1,0 +1,101 @@
+// a1_struct_errors.pomeha — A1 `struct` error corpus (syntax.md v0.2 §4.6;
+// task T21). docs/testing.md pattern: one program per case; the compiler
+// must fail fast with EXACTLY the stated diagnostic (stderr bytes
+// "<input>:<line>:<col>: error: <message>", the input path as given on the
+// CLI), exit code 1, and write no output file. The active program below is
+// case 1; every other case is held in a comment and is exercised by
+// replacing the program body. Line:col refer to the case snippet as numbered
+// in its comment block.
+//
+// ---- case 1 (active): unknown field in a struct literal ----
+// expect (this file as compiled): <input>:14:27: error: unknown field 'z'
+struct S { x: u32, y: u32 }
+fn main() -> i32 {
+    let p: S = { x: 1, z: 2 };
+    return 0;
+}
+
+// ---- case 2: whole-struct copy is rejected (storage, not a value) ----
+// struct S { x: u32, y: u32 }
+// fn main() -> i32 {
+//     let p: S = { x: 1, y: 2 };
+//     let mut q: S = { x: 0, y: 0 };
+//     q = p;
+//     return 0;
+// }
+// expect: <input>:5:5: error: structs cannot be assigned
+//
+// ---- case 3: partial initializer (missing field) ----
+// struct S { x: u32, y: u32 }
+// fn main() -> i32 {
+//     let p: S = { x: 1 };
+//     return 0;
+// }
+// expect: <input>:3:16: error: struct literal has 1 fields, expected 2
+//
+// ---- case 4: empty initializer (no zero-fill) ----
+// struct S { x: u32, y: u32 }
+// fn main() -> i32 {
+//     let p: S = { };
+//     return 0;
+// }
+// expect: <input>:3:16: error: struct literal has 0 fields, expected 2
+//
+// ---- case 5: unknown field in an access ----
+// struct S { x: u32, y: u32 }
+// fn main() -> i32 {
+//     let p: S = { x: 1, y: 2 };
+//     let v: u32 = p.z;
+//     return 0;
+// }
+// expect: <input>:4:18: error: unknown field 'z'
+//
+// ---- case 6: no implicit dereference (write (*p).x) ----
+// struct S { x: u32, y: u32 }
+// fn main() -> i32 {
+//     let p: *S = 0 as *S;
+//     let v: u32 = p.x;
+//     return 0;
+// }
+// expect: <input>:4:18: error: field access requires a struct
+//
+// ---- case 7: whole struct passed as an argument ----
+// struct S { x: u32, y: u32 }
+// fn g(p: *S) { return; }
+// fn main() -> i32 {
+//     let p: S = { x: 1, y: 2 };
+//     g(p);
+//     return 0;
+// }
+// expect: <input>:5:7: error: structs cannot be passed as arguments
+//
+// ---- case 8: whole struct returned ----
+// struct S { x: u32, y: u32 }
+// fn main() -> i32 {
+//     let p: S = { x: 1, y: 2 };
+//     return p;
+// }
+// expect: <input>:4:12: error: structs cannot be returned
+//
+// ---- case 9: directly recursive struct ----
+// struct A { a: A }
+// fn main() -> i32 {
+//     return 0;
+// }
+// expect: <input>:1:1: error: recursive struct 'A'
+//
+// ---- case 10: duplicate field name in a declaration ----
+// struct S { x: u32, x: u64 }
+// fn main() -> i32 {
+//     return 0;
+// }
+// expect: <input>:1:1: error: duplicate name 'x'
+//
+// ---- case 11: field store through an immutable binding ----
+// struct S { x: u32, y: u32 }
+// fn main() -> i32 {
+//     let p: S = { x: 1, y: 2 };
+//     p.x = 5;
+//     return 0;
+// }
+// expect: <input>:4:5: error: cannot assign to immutable 'p'

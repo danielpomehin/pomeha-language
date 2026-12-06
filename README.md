@@ -6,7 +6,7 @@
 
 A minimal, fully explicit systems programming language for x86_64 bare metal — designed to build a 64-bit OS from scratch, booting via UEFI.
 
-**Status: design stage.** The v0.1 syntax spec, compiler architecture, backend strategy and test plan are written. `src/main.c` is still a placeholder — nothing compiles `.pomeha` files yet.
+**Status: implemented.** Syntax v0.1 locked (2026-12-05). A dependency-free C11 compiler in `src/` implements it end to end — lexer, parser, sema, a table-driven x86_64 machine-code emitter, a PE32+ writer for UEFI and an ELF64 SysV writer for Linux, with no libc, no assembler, no linker; entry point `fn main() -> i32` on both targets. Next milestone: self-hosting ([docs/selfhosting.md](docs/selfhosting.md)).
 
 ## Priorities
 
@@ -69,10 +69,11 @@ The compiler is written in C11 now and is meant to be self-hosted in pomeha late
 Plain POSIX `sh` and `cc` only — no make, no third-party build tools.
 
 ```sh
-./build.sh    # -> build/pomeha
+./build.sh        # -> build/pomeha (src/*.c, cc -std=c11 -O2)
+./build.sh test   # -> build and run tests/test_*.c (src/*.c except src/main.c)
 ```
 
-Planned CLI (every argument required, no defaults):
+CLI (every argument required, no defaults):
 
 ```sh
 ./build/pomeha --target uefi  hello.pomeha -o hello.efi
@@ -81,18 +82,19 @@ Planned CLI (every argument required, no defaults):
 
 ## Testing
 
-- Unit: one small C test executable per compiler module, explicit assertions, no frameworks.
-- Integration (UEFI): compile a sample, boot the image in QEMU with OVMF, read the sample's fixed result address back with the QEMU monitor (`pmemsave`); the serial log is for diagnosis only.
-- Integration (Linux): run the produced executable natively and check the exit code; v0.1 has no output facilities.
+- Unit: one small C test executable per compiler module, explicit assertions, no frameworks — `tests/test_lexer.c`, `test_parser.c`, `test_sema.c`, `test_codegen.c`, `test_elf.c`; `./build.sh test` compiles and runs them.
+- Integration (UEFI): `tools/uefi_check.sh` compiles a sample, boots the image in QEMU with OVMF and reads the sample's fixed result address back with the QEMU monitor (`pmemsave`); the serial log is for diagnosis only.
+- Integration (Linux): `tools/linux_check.sh` compiles a sample, runs the produced ELF64 natively and requires the expected exit code (42); v0.1 has no output facilities.
 
 QEMU and OVMF are test-only infrastructure and never enter any shipped artifact. Details: [docs/testing.md](docs/testing.md).
 
 ## Repository layout
 
 ```
-docs/         syntax.md, architecture.md, backend.md, testing.md
-src/          compiler sources (C11)
-tools/ai.py   driver for the AI-assisted development loop
+docs/         syntax.md, architecture.md, backend.md, testing.md, selfhosting.md
+src/          compiler sources (C11): main.c, lexer.c/.h, parser.c/.h, sema.c/.h, codegen.c/.h, pe.c, elf.c
+tests/        test_lexer.c, test_parser.c, test_sema.c, test_codegen.c, test_elf.c; samples uefi_main.pomeha, linux_main.pomeha
+tools/        ai.py, uefi_check.sh, linux_check.sh
 AI_CONTEXT/   project context: README.md, PROJECT.md, INDEX.md, BACKLOG.md, LOG.md, TASKS.md, summaries
 build.sh      build script
 USAGE.md      human-side instructions for the AI workflow
@@ -108,6 +110,7 @@ Development runs as a file-driven loop: `python tools/ai.py next` packs the rele
 - [docs/architecture.md](docs/architecture.md) — pipeline, module layout, diagnostics, target abstraction
 - [docs/backend.md](docs/backend.md) — instruction encoding, register policy, PE32+ and ELF64 emission
 - [docs/testing.md](docs/testing.md) — test layers and how to run them
+- [docs/selfhosting.md](docs/selfhosting.md) — self-hosting design, porting plan and decisions for review
 
 ## Non-goals
 

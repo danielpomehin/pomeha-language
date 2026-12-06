@@ -1,0 +1,2 @@
+README.md | Status, build, testing, repository layout and docs refreshed to the implemented v0.1 compiler; rest unchanged.
+AI_CONTEXT/summaries/T19.txt | T19 summary file: one line for each created or changed file.

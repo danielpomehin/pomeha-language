@@ -94,13 +94,14 @@ static void err_at(const char *src, u32 line, u32 col, const char *name)
 
 static void test_keywords(void)
 {
-    static const int ks[12] = { TK_AS, TK_BREAK, TK_CONTINUE, TK_ELSE,
-        TK_FALSE, TK_FN, TK_IF, TK_LET, TK_MUT, TK_RETURN, TK_TRUE, TK_WHILE };
+    static const int ks[13] = { TK_AS, TK_BREAK, TK_CONTINUE, TK_ELSE,
+        TK_FALSE, TK_FN, TK_IF, TK_LET, TK_MUT, TK_RETURN, TK_STRUCT,
+        TK_TRUE, TK_WHILE };
     int i, ok = 1;
-    ok = lex("as break continue else false fn if let mut return true while") == 0;
+    ok = lex("as break continue else false fn if let mut return struct true while") == 0;
     ck(ok, "keywords: clean run");
-    ck(N == 13 && kind_is(12, TK_EOF), "keywords: 12 tokens then EOF");
-    for (i = 0; i < 12; i++) {
+    ck(N == 14 && kind_is(13, TK_EOF), "keywords: 13 tokens then EOF");
+    for (i = 0; i < 13; i++) {
         char buf[64];
         sprintf(buf, "keywords: kind %d", i);
         ck(kind_is(i, ks[i]), buf);
@@ -108,9 +109,36 @@ static void test_keywords(void)
     ck(span_is(0, 1, 1) && span_is(1, 1, 4) && span_is(2, 1, 10) &&
        span_is(3, 1, 19) && span_is(4, 1, 24) && span_is(5, 1, 30) &&
        span_is(6, 1, 33) && span_is(7, 1, 36) && span_is(8, 1, 40) &&
-       span_is(9, 1, 44) && span_is(10, 1, 51) && span_is(11, 1, 56) &&
-       span_is(12, 1, 61),
+       span_is(9, 1, 44) && span_is(10, 1, 51) && span_is(11, 1, 58) &&
+       span_is(12, 1, 63) && span_is(13, 1, 68),
        "keywords: spans 1-based, byte columns");
+}
+
+/* ---- struct keyword and dot (docs/syntax.md v0.2 §3.3, §3.5, §4.6) ---- */
+
+static void test_struct_and_dot(void)
+{
+    ck(lex("struct") == 0 && N == 2 && kind_is(0, TK_STRUCT),
+       "struct: reserved word");
+    ck(lex("structx structs Struct") == 0 && N == 4 &&
+       ident_is(0, "structx") && ident_is(1, "structs") && ident_is(2, "Struct"),
+       "struct: exact match, longer words stay identifiers");
+    ck(lex(".") == 0 && N == 2 && kind_is(0, TK_DOT), "dot: symbol");
+    ck(lex("a.b") == 0 && N == 4 && ident_is(0, "a") && kind_is(1, TK_DOT) &&
+       ident_is(2, "b"), "dot: field selector between identifiers");
+    ck(lex("s.rows[0].v") == 0 && N == 9 && ident_is(0, "s") &&
+       kind_is(1, TK_DOT) && ident_is(2, "rows") && kind_is(3, TK_LBRACKET) &&
+       int_is(4, 0, 0) && kind_is(5, TK_RBRACKET) && kind_is(6, TK_DOT) &&
+       ident_is(7, "v"), "dot: chained field and index munch");
+    ck(lex("struct Point { x: u32, y: u32 }") == 0 && N == 12 &&
+       kind_is(0, TK_STRUCT) && ident_is(1, "Point") && kind_is(2, TK_LBRACE) &&
+       ident_is(3, "x") && kind_is(4, TK_COLON) && kind_is(5, TK_T_U32) &&
+       kind_is(6, TK_COMMA) && ident_is(7, "y") && kind_is(8, TK_COLON) &&
+       kind_is(9, TK_T_U32) && kind_is(10, TK_RBRACE),
+       "struct: declaration lexes as keyword + identifiers");
+    /* '.' is a single-character symbol: no two-character form starts with it */
+    ck(lex("..") == 0 && N == 3 && kind_is(0, TK_DOT) && kind_is(1, TK_DOT),
+       "dot: maximal munch stops at one character");
 }
 
 static void test_type_names(void)
@@ -420,13 +448,15 @@ static void test_errors(void)
     }
 }
 
-/* ---- smoke test: every one of the 53 kinds appears in one stream ---- */
+/* ---- smoke test: every one of the 55 kinds appears in one stream ---- */
 
 static const char *SMOKE =
     "// every construct lexes\n"
     "let FB: *u8 = 0xB8000 as *u8;\n"
     "let mut POKED: u64 = 0;\n"
     "let MASK: [4]u8 = [1, 2, 4, 8];\n"
+    "struct Point { x: u32, y: u32 }\n"
+    "let mut ORIGIN: Point = { x: 0, y: 0 };\n"
     "fn poke(addr: u64, byte: u8) {\n"
     "    let p: *u8 = addr as *u8;\n"
     "    *p = byte;\n"
@@ -442,6 +472,7 @@ static const char *SMOKE =
     "                  i = i >= 2;\n"
     "        }\n"
     "    }\n"
+    "    ORIGIN.y = ORIGIN.x;\n"
     "    let neg: i64 = -1;\n"
     "    let s16: i16 = -2;\n"
     "    let u16v: u16 = 0xFFFF;\n"
@@ -457,7 +488,7 @@ static void test_smoke_all_kinds(void)
     memset(seen, 0, sizeof seen);
     ck(lex(SMOKE) == 0, "smoke: clean run");
     ck(kind_is(N - 1, TK_EOF), "smoke: ends in EOF");
-    ck(span_is(N - 1, 27, 1), "smoke: EOF span on the final line");
+    ck(span_is(N - 1, 30, 1), "smoke: EOF span on the final line");
     for (i = 0; i < N; i++) {
         if (T[i].pad != 0)
             ok = 0;
@@ -474,6 +505,7 @@ static void test_smoke_all_kinds(void)
 int main(void)
 {
     test_keywords();
+    test_struct_and_dot();
     test_type_names();
     test_identifiers();
     test_reserved_prefix_identifiers();

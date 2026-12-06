@@ -18,7 +18,12 @@
    - constant subexpressions of docs/syntax.md §8.6 L3 are folded at
      compile time in unbounded arithmetic (512-bit working precision; a
      value that leaves that range is a fail-fast diagnostic, architecture
-     .md §3 — no guessing, no wraparound emulation).
+     .md §3 — no guessing, no wraparound emulation);
+   - struct fields (syntax.md §4.6, addition A1) are pure base+offset
+     addressing: a field view carries one constant displacement, loads and
+     stores keep the field's own width, and struct globals are laid out in
+     .rodata/.data with their padding bytes present. No ABI change: a
+     struct never crosses a call boundary (storage, not a value).
 
    The program handed in is assumed sema-clean (architecture.md §1: stage 4
    runs only after zero diagnostics); every violation of that contract is
@@ -43,6 +48,8 @@
 #define CG_MAX_ARGS      256u          /* arguments per call */
 #define CG_MAX_LOOPS     256u          /* while nesting */
 #define CG_MAX_TYS       131072u       /* derived type views per run */
+#define CG_MAX_FIELDS    65536u        /* struct fields across all views */
+#define CG_MAX_STRUCTS   CG_MAX_TOPS   /* struct declarations per run */
 
 static _Alignas(8) u8    cg_text_mem[CG_TEXT_BYTES];
 static _Alignas(8) u8    cg_rodata_mem[CG_RODATA_BYTES];
@@ -55,23 +62,33 @@ static Label cg_label_mem[CG_LABEL_CAP];
 
 typedef struct { u64 v[8]; } Big;   /* 512-bit two's complement, LE limbs */
 
+/* One field of a struct view: source selector, byte offset, type view. */
+typedef struct { Slice name; u32 off; const struct CGTyS *ty; } CGField;
+
 typedef struct {         /* derived type view (never written back to AST) */
-    u8  kind;            /* 0 primitive, 1 pointer, 2 array */
+    u8  kind;            /* 0 primitive, 1 pointer, 2 array, 3 struct */
     u8  prim;            /* PrimKind when kind = 0 */
     u8  sign;            /* 1 signed, 0 unsigned/bool/pointer */
     u8  is_bool;
-    u32 width;           /* bytes; pointer 8; array len*elem */
-    u32 align;
+    u32 width;           /* bytes; pointer 8; array len*elem; struct size */
+    u32 align;           /* bytes; struct = max field alignment */
     u32 elem_size;       /* kind 2: bytes per element */
     u64 alen;            /* kind 2: element count */
     const Type *ast;     /* kind 2: element AST type, else NULL */
     const struct CGTyS *sub;  /* kind 1/2: pointee/element view */
+    const CGField *fields;    /* kind 3: fields in declaration order */
+    u32 nfields;              /* kind 3: field count */
 } CGTy;
 typedef struct CGTyS CGTyS;
 struct CGTyS { CGTy t; };
 
+/* Memo row of one struct declaration: the view is built on first use;
+   state 1 marks a struct whose layout is being computed (self-reference
+   through a pointer sees the shell, through a value field is a cycle). */
+typedef struct { Slice name; const Decl *decl; const CGTyS *view; u8 state; } CGStruct;
+
 typedef struct { Slice name; const CGTyS *ty; u32 off; u32 size; } CGVar;
-typedef struct { Slice name; u32 index; u8 is_fn; } CGName;  /* name table row */
+typedef struct { Slice name; u32 index; u8 kind; } CGName;  /* 0 glob, 1 fn, 2 struct */
 
 typedef struct {
     Slice name;
@@ -91,6 +108,8 @@ static CGGlob cg_glob_tbl[CG_MAX_TOPS];
 static CGName cg_name_tbl[CG_MAX_TOPS];
 static CGVar cg_var_tbl[CG_MAX_VARS];
 static CGTyS cg_ty_tbl[CG_MAX_TYS];
+static CGStruct cg_struct_tbl[CG_MAX_STRUCTS];
+static CGField cg_field_mem[CG_MAX_FIELDS];
 static const CGTyS *cg_pty_tbl[CG_MAX_PARAMS];
 static u32 cg_nptys;
 
@@ -100,6 +119,8 @@ static struct {
     CGGlob *globs;  u32 nglobs;
     const Param *params; u32 nparams;
     CGName *names;  u32 nnames;
+    CGStruct *structs; u32 nstructs;
+    CGField *fields; u32 nfields;
 
     /* derived type views */
     CGTyS *tys;     u32 ntys;
@@ -587,6 +608,8 @@ static const CGTyS *ty_prim(Codegen *g, int prim)
     t->t.alen = 0;
     t->t.ast = NULL;
     t->t.sub = NULL;
+    t->t.fields = NULL;
+    t->t.nfields = 0;
     return t;
 }
 
@@ -604,7 +627,37 @@ static const CGTyS *ty_ptr(Codegen *g, const CGTyS *pointee)
     t->t.alen = 0;
     t->t.ast = NULL;
     t->t.sub = pointee;
+    t->t.fields = NULL;
+    t->t.nfields = 0;
     return t;
+}
+
+/* Memo row of a struct type by name, or NULL. */
+static CGStruct *struct_by_name(Codegen *g, Slice name)
+{
+    u32 i, j;
+    for (i = 0; i < cg.nstructs; i++) {
+        CGStruct *st = &cg.structs[i];
+        if (st->name.len != name.len) continue;
+        for (j = 0; j < name.len; j++)
+            if (g->src[st->name.off + j] != g->src[name.off + j]) break;
+        if (j == name.len) return st;
+    }
+    return NULL;
+}
+
+/* Field view of a struct by selector, or NULL. */
+static const CGField *field_view(Codegen *g, const CGTyS *st, Slice name)
+{
+    u32 i, j;
+    for (i = 0; i < st->t.nfields; i++) {
+        const CGField *f = &st->t.fields[i];
+        if (f->name.len != name.len) continue;
+        for (j = 0; j < name.len; j++)
+            if (g->src[f->name.off + j] != g->src[name.off + j]) break;
+        if (j == name.len) return f;
+    }
+    return NULL;
 }
 
 static const CGTyS *ty_of_ast(Codegen *g, const Type *t)
@@ -637,7 +690,70 @@ static const CGTyS *ty_of_ast(Codegen *g, const Type *t)
         r->t.alen = t->u.arr.len;
         r->t.ast = t->u.arr.elem;
         r->t.sub = e;
+        r->t.fields = NULL;
+        r->t.nfields = 0;
         return r;
+    case TY_NAMED: {
+        /* Struct view, built once per declaration (syntax.md §4.6): fields
+           in declaration order at natural alignment, struct alignment the
+           max field alignment, size rounded up to it. A self-reference
+           through a pointer sees the memoized shell (pointers are 8 bytes
+           regardless of the pointee); a value-field cycle is an error the
+           semantic stage reports first. */
+        CGStruct *st = struct_by_name(g, t->u.name);
+        CGTyS *shell;
+        u32 off = 0, align = 1, i;
+        if (!st)
+            return fail(g, "internal: unknown struct type"), NULL;
+        if (st->view)
+            return st->view;
+        shell = ty_new(g);
+        if (!shell) return NULL;
+        shell->t.kind = 3;
+        shell->t.prim = 0;
+        shell->t.sign = 0;
+        shell->t.is_bool = 0;
+        shell->t.width = 0;
+        shell->t.align = 1;
+        shell->t.elem_size = 0;
+        shell->t.alen = 0;
+        shell->t.ast = NULL;
+        shell->t.sub = NULL;
+        shell->t.fields = NULL;
+        shell->t.nfields = 0;
+        st->view = shell;
+        st->state = 1;
+        if (cg.nfields + st->decl->u.strct.nfields > CG_MAX_FIELDS ||
+            cg.nfields + st->decl->u.strct.nfields < cg.nfields)
+            return fail(g, "field table exhausted"), NULL;
+        shell->t.fields = &cg.fields[cg.nfields];
+        shell->t.nfields = st->decl->u.strct.nfields;
+        for (i = 0; i < st->decl->u.strct.nfields; i++) {
+            const Field *f = &st->decl->u.strct.fields[i];
+            const CGTyS *fv = ty_of_ast(g, f->ty);
+            CGField *cf;
+            u32 fa, fs;
+            if (!fv) return NULL;
+            fa = fv->t.align;
+            fs = fv->t.width;
+            if (fs == 0)
+                return fail(g, "recursive struct type"), NULL;
+            if (cg.nfields >= CG_MAX_FIELDS)
+                return fail(g, "field table exhausted"), NULL;
+            cf = &cg.fields[cg.nfields];
+            cg.nfields++;
+            cf->name = f->name;
+            off = align_to(off, fa);
+            cf->off = off;
+            cf->ty = fv;
+            off += fs;
+            if (fa > align) align = fa;
+        }
+        shell->t.width = align_to(off, align);
+        shell->t.align = align;
+        st->state = 2;
+        return shell;
+    }
     }
     fail(g, "invalid type node");
     return NULL;
@@ -1054,8 +1170,32 @@ static int collect_tops(Codegen *g)
     cg.nfns = 0;
     cg.nglobs = 0;
     cg.nnames = 0;
+    cg.nstructs = 0;
+    cg.nfields = 0;
+    /* pass 1a: struct memo rows first, so a struct type used before its
+       declaration resolves (the namespace is order-independent, §2; the
+       views themselves are built lazily by ty_of_ast) */
     for (i = 0; i < p->ndecls; i++) {
         const Decl *d = &p->decls[i];
+        if (d->kind != DE_STRUCT)
+            continue;
+        if (cg.nnames >= CG_MAX_TOPS)
+            return fail(g, "too many top-level declarations");
+        cg.names[cg.nnames].name = d->u.strct.name;
+        cg.names[cg.nnames].index = cg.nstructs;
+        cg.names[cg.nnames].kind = 2;
+        cg.nnames++;
+        cg.structs[cg.nstructs].name = d->u.strct.name;
+        cg.structs[cg.nstructs].decl = d;
+        cg.structs[cg.nstructs].view = NULL;
+        cg.structs[cg.nstructs].state = 0;
+        cg.nstructs++;
+    }
+    /* pass 1b: functions and globals in source order */
+    for (i = 0; i < p->ndecls; i++) {
+        const Decl *d = &p->decls[i];
+        if (d->kind == DE_STRUCT)
+            continue;
         if (cg.nfns + cg.nglobs >= CG_MAX_TOPS)
             return fail(g, "too many top-level declarations");
         if (d->kind == DE_FN) {
@@ -1083,7 +1223,7 @@ static int collect_tops(Codegen *g)
                 return fail(g, "too many top-level declarations");
             cg.names[cg.nnames].name = d->u.fn.name;
             cg.names[cg.nnames].index = cg.nfns;
-            cg.names[cg.nnames].is_fn = 1;
+            cg.names[cg.nnames].kind = 1;
             cg.nnames++;
             cg.nfns++;
         } else {
@@ -1099,7 +1239,7 @@ static int collect_tops(Codegen *g)
                 return fail(g, "too many top-level declarations");
             cg.names[cg.nnames].name = d->u.let.name;
             cg.names[cg.nnames].index = cg.nglobs;
-            cg.names[cg.nnames].is_fn = 0;
+            cg.names[cg.nnames].kind = 0;
             cg.nnames++;
             cg.nglobs++;
         }
@@ -1136,14 +1276,14 @@ static CGVar *var_lookup(Codegen *g, Slice name)
 static CGFn *fn_by_name(Codegen *g, Slice name)
 {
     CGName *n = top_lookup(g, name);
-    if (!n || !n->is_fn) return NULL;
+    if (!n || n->kind != 1) return NULL;
     return &cg.fns[n->index];
 }
 
 static CGGlob *glob_by_name(Codegen *g, Slice name)
 {
     CGName *n = top_lookup(g, name);
-    if (!n || n->is_fn) return NULL;
+    if (!n || n->kind != 0) return NULL;
     return &cg.globs[n->index];
 }
 
@@ -1174,6 +1314,27 @@ static const CGTyS *expr_type(Codegen *g, const Expr *e, const CGTyS *hint)
             return NULL;
         }
         return hint->t.sub;
+    case EX_STRUCT_LIT:
+        if (!hint || hint->t.kind != 3) {
+            fail(g, "internal: struct literal outside a struct binding");
+            return NULL;
+        }
+        return hint;
+    case EX_FIELD: {
+        const CGTyS *bt = expr_type(g, e->u.fld.base, NULL);
+        const CGField *f;
+        if (!bt) return NULL;
+        if (bt->t.kind != 3) {
+            fail(g, "internal: field access on a non-struct");
+            return NULL;
+        }
+        f = field_view(g, bt, e->u.fld.name);
+        if (!f) {
+            fail(g, "internal: unknown field in checked program");
+            return NULL;
+        }
+        return f->ty;
+    }
     case EX_INDEX: {
         const CGTyS *b = expr_type(g, e->u.idx.base, NULL);
         if (!b) return NULL;
@@ -1263,6 +1424,8 @@ static u32 lvalue_size(Codegen *g, const Expr *e)
         return 0;                       /* lea, no slot */
     case EX_INDEX:
         return lvalue_size(g, e->u.idx.base) + expr_size(g, e->u.idx.index);
+    case EX_FIELD:
+        return lvalue_size(g, e->u.fld.base);
     case EX_UNARY:
         if (e->op == U_DEREF) return expr_size(g, e->u.un.operand);
         return 0;
@@ -1282,6 +1445,8 @@ static u32 expr_size(Codegen *g, const Expr *e)
         return 1;                       /* capture: one slot */
     case EX_INDEX:
         return 1 + expr_size(g, e->u.idx.index) + lvalue_size(g, e->u.idx.base);
+    case EX_FIELD:
+        return 1 + lvalue_size(g, e->u.fld.base);
     case EX_UNARY:
         if (e->op == U_ADDR) return lvalue_size(g, e->u.un.operand);
         return expr_size(g, e->u.un.operand) + 1;
@@ -1321,6 +1486,7 @@ static void scan_call(Codegen *g, const Expr *e)
     if (e->kind != EX_CALL) {
         if (e->kind == EX_UNARY) { scan_call(g, e->u.un.operand); return; }
         if (e->kind == EX_CAST) { scan_call(g, e->u.cast.operand); return; }
+        if (e->kind == EX_FIELD) { scan_call(g, e->u.fld.base); return; }
         if (e->kind == EX_BINARY) {
             scan_call(g, e->u.bin.lhs);
             scan_call(g, e->u.bin.rhs);
@@ -1382,6 +1548,21 @@ static int scan_stmt(Codegen *g, const Stmt *st, u32 *temps)
         cg.varbytes += sz;
         if (ty->t.kind == 2 && (!st->u.let.init || st->u.let.init->kind != EX_ARRAY_LIT))
             return fail(g, "internal: array binding without array literal");
+        if (ty->t.kind == 3 && (!st->u.let.init || st->u.let.init->kind != EX_STRUCT_LIT))
+            return fail(g, "internal: struct binding without struct literal");
+        if (ty->t.kind == 3) {
+            /* field values are emitted sequentially into the binding's
+               storage; their slot budget is the max of one entry (like
+               array elements) */
+            if (st->u.let.init->u.slit.ninits != ty->t.nfields)
+                return fail(g, "internal: struct literal field count mismatch");
+            for (i = 0; i < ty->t.nfields; i++) {
+                u32 es = is_foldable(st->u.let.init->u.slit.inits[i].val)
+                         ? 0 : expr_size(g, st->u.let.init->u.slit.inits[i].val);
+                if (es > *temps) *temps = es;
+            }
+            return 0;
+        }
         if (st->u.let.init && st->u.let.init->kind == EX_ARRAY_LIT) {
             for (i = 0; i < st->u.let.init->u.arr.nelems; i++) {
                 u32 es = is_foldable(&st->u.let.init->u.arr.elems[i])
@@ -1480,7 +1661,9 @@ static int jcc_of(int op, int sign)
 
 static int load_ext(const CGTyS *t)
 {
-    if (t->t.kind == 0 && t->t.width == 8) return EXT_NONE;
+    /* 8-byte values (u64/i64 and pointers) need no extension: the plain mov
+       reads all 8 bytes; a narrow type extends per its sign. */
+    if ((t->t.kind == 0 || t->t.kind == 1) && t->t.width == 8) return EXT_NONE;
     if (t->t.kind == 0 && t->t.width == 4 && !t->t.sign) return EXT_NONE;
     return t->t.sign ? EXT_S : EXT_Z;
 }
@@ -1488,12 +1671,16 @@ static int load_ext(const CGTyS *t)
 /* load width bytes of [base+disp] canonically into r */
 static void load_mem(Codegen *g, int r, int base, s32 disp, const CGTyS *t)
 {
-    if (t->t.kind == 0 && t->t.width == 8) {
+    if ((t->t.kind == 0 || t->t.kind == 1) && t->t.width == 8) {
         mov_rm(g, r, base, disp, 8, EXT_NONE);
         return;
     }
     if (t->t.kind == 0 && t->t.width == 4 && !t->t.sign) {
         mov_rm(g, r, base, disp, 4, EXT_NONE);
+        return;
+    }
+    if (t->t.kind != 0 || t->t.width > 8) {
+        fail(g, "internal: composite used as a value");
         return;
     }
     mov_rm(g, r, base, disp, t->t.width, t->t.sign ? EXT_S : EXT_Z);
@@ -1532,6 +1719,8 @@ static int gen_value_reg(Codegen *g, const Expr *e, const CGTyS *hint, int r, u3
         CGVar *v;
         CGGlob *gl;
         if (!t) return 1;
+        if (t->t.kind == 2 || t->t.kind == 3)
+            return fail(g, "internal: composite used as a value");
         v = var_lookup(g, e->u.name);
         if (v) { load_mem(g, r, RG_RSP, (s32)v->off, t); return 0; }
         gl = glob_by_name(g, e->u.name);
@@ -1562,6 +1751,8 @@ static int gen_elem_base(Codegen *g, const Expr *e, int r, u32 base)
         if (e->op == U_DEREF)
             return gen_value_reg(g, e->u.un.operand, NULL, r, base);
         return fail(g, "internal: invalid index base");
+    case EX_FIELD:
+        return gen_addr(g, e, r, base);
     case EX_INDEX:
         return gen_addr(g, e, r, base);
     default:
@@ -1585,6 +1776,22 @@ static int gen_addr(Codegen *g, const Expr *e, int r, u32 base)
         if (e->op == U_DEREF)
             return gen_value_reg(g, e->u.un.operand, NULL, r, base);
         return fail(g, "internal: invalid assignment target");
+    case EX_FIELD: {
+        /* base+offset field addressing (syntax.md §4.6): the base is an
+           lvalue chain, the field offset is a constant displacement */
+        const CGTyS *bt = expr_type(g, e->u.fld.base, NULL);
+        const CGField *f;
+        if (!bt) return 1;
+        if (bt->t.kind != 3)
+            return fail(g, "internal: field access on a non-struct");
+        f = field_view(g, bt, e->u.fld.name);
+        if (!f)
+            return fail(g, "internal: unknown field in checked program");
+        if (gen_addr(g, e->u.fld.base, r, base)) return 1;
+        if (f->off)
+            lea_rm(g, r, r, (s32)f->off);
+        return 0;
+    }
     case EX_INDEX: {
         const CGTyS *bt = expr_type(g, e->u.idx.base, NULL);
         u32 esz;
@@ -1774,6 +1981,15 @@ static int gen_expr_slot(Codegen *g, const Expr *e, const CGTyS *hint, u32 base)
         mov_mr(g, RG_RSP, (s32)TMP_OFF(base), RG_RAX, 8);
         return 0;
     }
+    case EX_FIELD: {
+        /* field read = address of the field, then a load at its width */
+        const CGTyS *t = expr_type(g, e, NULL);
+        if (!t) return 1;
+        if (gen_addr(g, e, RG_RAX, base)) return 1;
+        load_mem(g, RG_RAX, RG_RAX, 0, t);
+        mov_mr(g, RG_RSP, (s32)TMP_OFF(base), RG_RAX, 8);
+        return 0;
+    }
     case EX_BINARY: {
         const CGTyS *t = expr_type(g, e, hint);
         const CGTyS *lt;
@@ -1874,6 +2090,8 @@ static int gen_expr_slot(Codegen *g, const Expr *e, const CGTyS *hint, u32 base)
     }
     case EX_ARRAY_LIT:
         return fail(g, "internal: array literal outside an array binding");
+    case EX_STRUCT_LIT:
+        return fail(g, "internal: struct literal outside an initializer");
     }
     return fail(g, "internal: invalid expression node");
 }
@@ -1901,6 +2119,22 @@ static int gen_stmt(Codegen *g, const Stmt *st)
             for (i = 0; i < init->u.arr.nelems; i++) {
                 if (gen_value_reg(g, &init->u.arr.elems[i], et, RG_RAX, 0)) return 1;
                 mov_mr(g, RG_RSP, (s32)(v->off + i * esz), RG_RAX, et->t.width);
+            }
+        } else if (v->ty->t.kind == 3) {
+            /* struct literal into the binding's storage: one store per
+               field, at the field's own width and offset (syntax.md §4.6) */
+            const Expr *init = st->u.let.init;
+            u32 i;
+            if (!init || init->kind != EX_STRUCT_LIT)
+                return fail(g, "internal: struct binding without struct literal");
+            if (init->u.slit.ninits != v->ty->t.nfields)
+                return fail(g, "internal: struct literal field count mismatch");
+            for (i = 0; i < init->u.slit.ninits; i++) {
+                const CGField *f = &v->ty->t.fields[i];
+                if (gen_value_reg(g, init->u.slit.inits[i].val, f->ty,
+                                  RG_RAX, 0)) return 1;
+                mov_mr(g, RG_RSP, (s32)(v->off + f->off), RG_RAX,
+                       f->ty->t.width);
             }
         } else {
             if (gen_value_reg(g, st->u.let.init, v->ty, RG_RAX, 0)) return 1;
@@ -2052,16 +2286,39 @@ static int emit_fn(Codegen *g, u32 index)
     return 0;
 }
 
-/* ---- globals: compile-time initialized data, no .bss (backend.md §2) ---- */
+/* ---- globals: compile-time initialized data, no .bss (backend.md §2) ----
 
-static int emit_const_data(Codegen *g, const Expr *e, const CGTyS *t, SecId s)
+   base is the section offset where the object's bytes start; composite
+   cases pad the section forward to each member position and to the end of
+   the object, so interior and trailing padding bytes exist in the image
+   (written as 0, never read — the same rule as node padding, ast.md §1). */
+static int emit_const_data(Codegen *g, const Expr *e, const CGTyS *t, SecId s,
+                           u32 base)
 {
+    if (t->t.kind == 3) {
+        u32 i;
+        if (!e || e->kind != EX_STRUCT_LIT || e->u.slit.ninits != t->t.nfields)
+            return fail(g, "internal: bad struct initializer");
+        for (i = 0; i < t->t.nfields; i++) {
+            const CGField *f = &t->t.fields[i];
+            u32 want = base + f->off;
+            Arena *a = &g->sec[s];
+            while (a->used < want)
+                e8(g, s, 0);
+            if (emit_const_data(g, e->u.slit.inits[i].val, f->ty, s, want))
+                return 1;
+        }
+        while (g->sec[s].used < base + t->t.width)
+            e8(g, s, 0);
+        return 0;
+    }
     if (t->t.kind == 2) {
         u32 i;
         if (!e || e->kind != EX_ARRAY_LIT || e->u.arr.nelems != t->t.alen)
             return fail(g, "internal: bad array initializer");
         for (i = 0; i < e->u.arr.nelems; i++)
-            if (emit_const_data(g, &e->u.arr.elems[i], t->t.sub, s)) return 1;
+            if (emit_const_data(g, &e->u.arr.elems[i], t->t.sub, s,
+                                base + i * t->t.elem_size)) return 1;
         return 0;
     }
     {
@@ -2084,9 +2341,11 @@ static int emit_globals(Codegen *g)
         SecId s = gl->mut ? SEC_DATA : SEC_RODATA;
         Arena *a = &g->sec[s];
         u32 off = align_to(a->used, gl->ty->t.align);
+        u32 start;
         while (a->used < off) e8(g, s, 0);
+        start = a->used;
         def_label(g, gl->label, s, a->used);
-        if (emit_const_data(g, gl->init, gl->ty, s)) return 1;
+        if (emit_const_data(g, gl->init, gl->ty, s, start)) return 1;
     }
     return 0;
 }
@@ -2143,10 +2402,14 @@ int codegen_run(Codegen *g)
     cg.names = cg_name_tbl;
     cg.vars = cg_var_tbl;
     cg.tys = cg_ty_tbl;
+    cg.structs = cg_struct_tbl;
+    cg.fields = cg_field_mem;
     cg.nfns = 0;
     cg.nglobs = 0;
     cg.nnames = 0;
     cg.ntys = 0;
+    cg.nstructs = 0;
+    cg.nfields = 0;
     cg_nptys = 0;
     cg.next_label = 1;                    /* label 0 = _Start */
     cg.ty_i64 = ty_prim(g, PR_I64);

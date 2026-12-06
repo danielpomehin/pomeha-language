@@ -1,8 +1,9 @@
 /* sema.h — pomeha stage 3 interface: semantic-check state. Consumes the
    T9 parser AST (parser.h) read-only; checks only, never rewrites
-   (architecture.md §1–§2). The rule set is docs/syntax.md v0.1 §2–§11:
-   declaration resolution, explicit operand, assignment and call type
-   rules, const rules, the entry check. Nothing the parser already
+   (architecture.md §1–§2). The rule set is docs/syntax.md v0.2 §2–§11
+   plus the struct rules of §4.6 (addition A1, task T21): declaration
+   resolution, explicit operand, assignment and call type rules, const
+   rules, the entry check, struct layout facts. Nothing the parser already
    enforces (lvalue shape, const subset, mandatory annotations and
    initializers) is repeated here. */
 
@@ -24,6 +25,19 @@
    syntax only). Both are allocated from the arena and owned by Sema. */
 typedef struct { Slice name; const Decl *decl; } SemaTop;      /* one top-level item */
 typedef struct { Slice name; const Type *ty; u8 mut; } SemaLoc;   /* one local binding */
+
+/* Struct layout facts (syntax.md §4.6; docs/ast.md §10.1: the stage's own
+   structures). One row per struct declaration; size and align are computed
+   on first use by check_type (fields in declaration order at natural
+   alignment, struct alignment = max field alignment, size rounded up to
+   it). state: 0 unseen, 1 computing (cycle detection), 2 done. */
+typedef struct {
+    Slice name;
+    const Decl *decl;
+    u32 size;
+    u32 align;
+    u8 state;
+} SemaStruct;
 
 /* Semantic-check state: all state explicit in this struct, no globals,
    same shape as Lexer and Parser. First error, sticky, consistent with
@@ -51,6 +65,8 @@ typedef struct {
     /* walk state of the current run, all explicit */
     SemaTop *top;      /* top-level names, pass 1, in source order */
     u32  ntop;
+    SemaStruct *stbl;  /* struct layout facts, rows added on first use */
+    u32  nstbl;
     SemaLoc *loc;      /* local bindings; entries [loc_base, nloc) are the
                           current function's VISIBLE scope (a block exit
                           truncates nloc: scope ends with the enclosing

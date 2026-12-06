@@ -1,8 +1,8 @@
-Status: draft v0.1 (2026-12-05)
+Status: draft v0.2 (2026-12-06; revised from draft v0.1 by task T21)
 
-# pomeha v0.1 — AST node layout and memory model
+# pomeha — AST node layout and memory model
 
-Design record for T6. Decides: the shared token structure, the AST node kinds and their fixed C11 layouts, and the memory model of the compiler stages. Sources: docs/syntax.md v0.1 (the only syntax source) and docs/architecture.md v0.1 (pipeline, module layout, error funnel). This doc adds no syntax and no semantics: every node kind here restates a construct of docs/syntax.md §2–§12, and the kind sets are closed — everything in syntax.md §13 stays out. Nothing here is deferred; every size, capacity and owner in this doc is fixed.
+Design record for T6, revised by T21 (addition A1 `struct`). Decides: the shared token structure, the AST node kinds and their fixed C11 layouts, and the memory model of the compiler stages. Sources: docs/syntax.md v0.2 (the only syntax source) and docs/architecture.md v0.1 (pipeline, module layout, error funnel). This doc adds no syntax and no semantics: every node kind here restates a construct of docs/syntax.md §2–§12, and the kind sets are closed — everything in syntax.md §13 stays out. The T21 revision adds the struct material (TK_STRUCT, TK_DOT, TY_NAMED, DE_STRUCT + Field, EX_FIELD, EX_STRUCT_LIT + FieldInit) and touches nothing else; every size, capacity and owner in this doc is fixed.
 
 ## 1. Principles
 
@@ -33,16 +33,18 @@ The lexer fills tokens; the parser consumes them. Token structures land in lexer
 
 ### 3.1 TokenKind
 
-52 kinds, stored as u8, in this fixed order:
+55 kinds, stored as u8, in this fixed order:
 
-- 12 keywords (§3.3): `TK_AS TK_BREAK TK_CONTINUE TK_ELSE TK_FALSE TK_FN TK_IF TK_LET TK_MUT TK_RETURN TK_TRUE TK_WHILE`
+- 13 keywords (§3.3): `TK_AS TK_BREAK TK_CONTINUE TK_ELSE TK_FALSE TK_FN TK_IF TK_LET TK_MUT TK_RETURN TK_STRUCT TK_TRUE TK_WHILE`
 - 9 primitive type names (§3.3): `TK_T_BOOL TK_T_I8 TK_T_I16 TK_T_I32 TK_T_I64 TK_T_U8 TK_T_U16 TK_T_U32 TK_T_U64`
 - 1 identifier: `TK_IDENT` (§3.2)
 - 1 literal: `TK_INT_LIT` (§3.4)
-- 28 symbols (§3.5): `TK_LPAREN TK_RPAREN TK_LBRACE TK_RBRACE TK_LBRACKET TK_RBRACKET TK_COMMA TK_SEMI TK_COLON TK_ARROW TK_ASSIGN TK_EQ TK_NE TK_LT TK_LE TK_GT TK_GE TK_PLUS TK_MINUS TK_STAR TK_SLASH TK_PERCENT TK_SHL TK_SHR TK_AMP TK_PIPE TK_CARET TK_TILDE TK_BANG`
+- 30 symbols (§3.5): `TK_LPAREN TK_RPAREN TK_LBRACE TK_RBRACE TK_LBRACKET TK_RBRACKET TK_COMMA TK_SEMI TK_COLON TK_ARROW TK_ASSIGN TK_EQ TK_NE TK_LT TK_LE TK_GT TK_GE TK_PLUS TK_MINUS TK_STAR TK_SLASH TK_PERCENT TK_SHL TK_SHR TK_AMP TK_PIPE TK_CARET TK_TILDE TK_BANG TK_DOT`
 - 1 terminator: `TK_EOF`
 
-`true` and `false` are keyword tokens; the boolean literal becomes an EX_BOOL_LIT node (§5 here). Lexical errors never produce tokens: the lexer reports through diag.h and aborts (fail-fast), so a token stream is always well-formed.
+(13 + 9 + 1 + 1 + 30 + 1 = 55; the v0.1 prose here miscounted its own list as "52 kinds / 28 symbols", which lexer.h documented and T21 corrected.)
+
+`true` and `false` are keyword tokens; the boolean literal becomes an EX_BOOL_LIT node (§5 here). `struct` is TK_STRUCT; `.` is TK_DOT, the field selector of EX_FIELD (§5). Lexical errors never produce tokens: the lexer reports through diag.h and aborts (fail-fast), so a token stream is always well-formed.
 
 ### 3.2 Token
 
@@ -70,10 +72,10 @@ All tokens of all input files are allocated contiguously in the token arena, fil
 
 ## 4. Type nodes (src/ast.h)
 
-Types occur in parameters, return clauses, `let` statements (local and global) and cast targets. A type is a small tree of three kinds:
+Types occur in parameters, return clauses, `let` statements (local and global), cast targets and struct fields. A type is a small tree of four kinds:
 
 ```c
-typedef enum { TY_PRIM, TY_PTR, TY_ARRAY } TypeKind;
+typedef enum { TY_PRIM, TY_PTR, TY_ARRAY, TY_NAMED } TypeKind;
 typedef enum { PR_BOOL, PR_I8, PR_I16, PR_I32, PR_I64,
                PR_U8, PR_U16, PR_U32, PR_U64 } PrimKind;
 
@@ -86,17 +88,19 @@ struct Type {
     union {
         Type *inner;                          /* TY_PTR: pointee */
         struct { u64 len; Type *elem; } arr;  /* TY_ARRAY: [len]elem */
+        Slice name;                           /* TY_NAMED: struct type name */
     } u;
 };   /* sizeof = 24, align 8 */
 ```
 
 - `type = { "*" } type_body` and `array_type = "[" integer_literal "]" type` (§12.2): each `*` is one TY_PTR; `[N]T` is one TY_ARRAY whose `len` is copied from the integer-literal token — the array length is not an expression node. `N >= 1` (§4.4) is a checker rule; the grammar accepts `[0]`.
+- `named_type = identifier` (§12.2, v0.2): a TY_NAMED names the struct declaration of §7 with that name; it occurs wherever a struct type is written (`let p: Point`, `*Point`, `[4]Point`, struct fields). The name is a source slice, never copied; the checker resolves it against the flat namespace and reports type errors at the containing construct.
 - Types have no span: every type error reports the span of the construct containing the type (declaration, let, cast), which the checker already has.
 - Type nodes are allocated per occurrence. The semantic stage may canonicalize types into its own tables; the AST never rewrites.
 
 ## 5. Expression nodes
 
-Nine kinds, the complete expression surface of the grammar (§8, §10, §12.2):
+Eleven kinds, the complete expression surface of the grammar (§8, §10, §12.2, §4.6):
 
 | ExprKind | construct | payload |
 |---|---|---|
@@ -104,6 +108,8 @@ Nine kinds, the complete expression surface of the grammar (§8, §10, §12.2):
 | EX_BOOL_LIT | `true` / `false` (§3.3) | u8, 0 or 1 |
 | EX_IDENT | variable read (§3.2) | name Slice |
 | EX_ARRAY_LIT | array literal (§10) | contiguous Expr elements + u32 count |
+| EX_STRUCT_LIT | struct literal `{ f: e, ... }` (§4.6) | contiguous FieldInit entries + u32 count |
+| EX_FIELD | `x.f` field access (§4.6) | base Expr, field name Slice |
 | EX_INDEX | `e[i]` (§8.2) | base Expr, index Expr |
 | EX_CALL | `callee(args)` (§6.4) | callee Expr, args + u32 count |
 | EX_UNARY | `-` `~` `!` `*` `&` (§8.1 level 2) | UnaryOp tag, operand |
@@ -112,7 +118,8 @@ Nine kinds, the complete expression surface of the grammar (§8, §10, §12.2):
 
 ```c
 typedef enum { EX_INT_LIT, EX_BOOL_LIT, EX_IDENT, EX_ARRAY_LIT,
-               EX_INDEX, EX_CALL, EX_UNARY, EX_BINARY, EX_CAST } ExprKind;
+               EX_STRUCT_LIT, EX_FIELD, EX_INDEX, EX_CALL, EX_UNARY,
+               EX_BINARY, EX_CAST } ExprKind;
 
 typedef enum { U_NEG, U_BNOT, U_NOT, U_DEREF, U_ADDR } UnaryOp;    /* 5 */
 
@@ -121,7 +128,13 @@ typedef enum { B_ADD, B_SUB, B_MUL, B_DIV, B_MOD,
                B_LT, B_LE, B_GT, B_GE, B_EQ, B_NE,
                B_AND, B_XOR, B_OR } BinaryOp;                      /* 16 */
 
-typedef struct {
+/* One struct literal entry: the field selector and its value. Defined
+   after Expr; each references the other through pointers. */
+typedef struct FieldInitS FieldInit;
+
+typedef struct ExprS Expr;
+
+typedef struct ExprS {
     u8   kind;     /* ExprKind */
     u8   op;       /* EX_UNARY: UnaryOp; EX_BINARY: BinaryOp; else 0 */
     u8   int_of;   /* EX_INT_LIT: as TK_INT_LIT; else 0 */
@@ -132,6 +145,8 @@ typedef struct {
         u8         bool_val;   /* EX_BOOL_LIT */
         Slice      name;       /* EX_IDENT */
         struct { Expr *elems; u32 nelems; u32 pad; } arr;        /* EX_ARRAY_LIT */
+        struct { FieldInit *inits; u32 ninits; u32 pad; } slit;  /* EX_STRUCT_LIT */
+        struct { Expr *base; Slice name; } fld;                  /* EX_FIELD */
         struct { Expr *base; Expr *index; } idx;                 /* EX_INDEX */
         struct { Expr *callee; Expr *args; u32 nargs; u32 pad; } call;  /* EX_CALL */
         struct { Expr *operand; } un;                            /* EX_UNARY */
@@ -139,11 +154,15 @@ typedef struct {
         struct { Type *ty; Expr *operand; } cast;                /* EX_CAST */
     } u;
 } Expr;   /* sizeof = 40, align 8 */
+
+struct FieldInitS { Slice name; Expr *val; };   /* 16 bytes */
 ```
 
-- Position decides `*` (§12.3): prefix is U_DEREF inside EX_UNARY, infix is B_MUL inside EX_BINARY. There is one U_ADDR; its operand and any deref/index operands are lvalue-form expressions the checker restricts (§8.2).
-- EX_CALL.callee and EX_INDEX.base are full expressions: the grammar allows postfix chains such as `f(x)(y)` and `f(x)[i]` (§12.2), and deliberately accepts forms the checker rejects (§12.3) — only a top-level function name is callable (§6.4) and only an array-typed expression is indexable (§8.2). The AST stores what was written; narrowing is semantic.
-- Sibling lists (args, elems) are contiguous Expr arrays: one arena bump per list; the parent stores the pointer and the u32 count.
+- Position decides `*` (§12.3): prefix is U_DEREF inside EX_UNARY, infix is B_MUL inside EX_BINARY. There is one U_ADDR; its operand and any deref/index/field operands are lvalue-form expressions the checker restricts (§8.2).
+- EX_STRUCT_LIT (v0.2, §4.6): the literal is a primary whose span is its `{` token; the type comes from the position's expected type, exactly like an array literal. Entries are one contiguous FieldInit array (one arena bump); the checker enforces the full explicit field list (every field, declaration order). The empty form `{ }` parses with ninits 0 and is rejected by the checker with its count message.
+- EX_FIELD (v0.2, §4.6): the base is a full expression (`x.f` on a binding, `(*p).f` after an explicit dereference, `a[i].f`); the selector is a source Slice, never copied. The node's span is its BASE's span (the START rule of §2, the same shape as EX_INDEX); the checker reports unknown-field errors at the node span.
+- EX_CALL.callee, EX_INDEX.base and EX_FIELD.base are full expressions: the grammar allows postfix chains such as `f(x)(y)`, `f(x)[i]` and `a[i].f.g` (§12.2), and deliberately accepts forms the checker rejects (§12.3) — only a top-level function name is callable (§6.4), only an array-typed expression is indexable (§8.2), and only a struct-typed expression admits a field (§4.6). The AST stores what was written; narrowing is semantic.
+- Sibling lists (args, elems, inits) are contiguous arrays: one arena bump per list; the parent stores the pointer and the u32 count.
 - There is no parentheses node and no operator-precedence node: the ladder of §8.1 is fully encoded by nesting EX_BINARY/EX_UNARY with their op tags.
 - Literal typing rules L1–L4 and constant folding (§8.6) read these nodes; they add no fields. The AST stores the literal as written; the semantic stage decides its type.
 
@@ -176,7 +195,7 @@ struct StmtS {
 ```
 
 - ST_IF: `else_blk` is NULL when `else` is absent; there is no else-if kind (§7.1: a nested ST_IF inside the else block). Both blocks are allocated only when present.
-- ST_ASSIGN.target is built only by the grammar rule `lvalue` (§12.2), so by construction it is an EX_IDENT, a U_DEREF chain, or an EX_INDEX chain over those — exactly the forms of §7.2 (`*p`, `**p`, `a[i]`, `(*p)[i]`, `*a[i]`, `a[i][j]`); parenthesized lvalue bases leave no node. The parser emits nothing else in target position; the checker enforces the type rules.
+- ST_ASSIGN.target is built only by the grammar rule `lvalue` (§12.2), so by construction it is an EX_IDENT, a U_DEREF chain, or an EX_INDEX / EX_FIELD chain over those — exactly the forms of §7.2 (`*p`, `**p`, `a[i]`, `(*p)[i]`, `*a[i]`, `a[i][j]`, `x.f`, `(*p).f`, `a[i].f`, `x.f.g`, `x.f[i]`, `*x.f`); parenthesized lvalue bases leave no node. The parser emits nothing else in target position; the checker enforces the type rules.
 - ST_RETURN.value is NULL for `return;` and set for `return expr;` (§6.2). Body termination (§6.2) is a semantic check walked over Block/Stmt nodes.
 - ST_CALL is the call statement (§6.5): grammar `call_statement = identifier "(" [ argument_list ] ")" ";"` — the callee is a bare identifier Slice; a returned value is simply not part of the statement.
 
@@ -184,8 +203,9 @@ struct StmtS {
 
 ```c
 typedef struct { Slice name; Type *ty; } Param;   /* 16 bytes */
+typedef struct { Slice name; Type *ty; } Field;   /* 16 bytes, struct field (§4.6) */
 
-typedef enum { DE_FN, DE_LET } DeclKind;
+typedef enum { DE_FN, DE_LET, DE_STRUCT } DeclKind;
 
 typedef struct {
     u8   kind;     /* DeclKind */
@@ -195,6 +215,7 @@ typedef struct {
     union {
         struct { Slice name; Type *ret; Param *params; u32 nparams; u32 pad; Block *body; } fn;
         struct { Slice name; Type *ty; Expr *init; } let;
+        struct { Slice name; Field *fields; u32 nfields; u32 pad; } strct;   /* DE_STRUCT */
     } u;
 } Decl;   /* sizeof = 56, align 8 */
 
@@ -203,6 +224,7 @@ typedef struct { Decl *decls; u32 ndecls; u32 pad; } Program;   /* 16 bytes */
 
 - DE_FN (§6.1): `ret` is NULL for a void function (no `-> R` clause); `params` is a contiguous Param array; `body` is the function's block. Recursion (§6.6) adds no node — it is name resolution.
 - DE_LET (§5): a global. `init` is the constant initializer of §6.3, restricted per §8 here.
+- DE_STRUCT (§4.6, v0.2): a struct declaration. `fields` is a contiguous Field array in declaration order; the checker computes the layout facts (offsets, alignment, size per §4.6) into its own structures — the AST records syntax only. Field types are full Type trees (primitives, pointers, arrays, nested TY_NAMED). Field name uniqueness, recursion and value rules are checker rules; the grammar accepts their shapes.
 - Program is the parser's single output for one invocation: one flat declaration list in source order across all input files (§2 — one flat namespace). Declaration order carries no meaning; the semantic stage resolves names in two passes (§2).
 - `main` gets no special node: it is an ordinary DE_FN; the entry check (exactly one `fn main() -> i32`, §2) is semantic.
 
@@ -215,8 +237,9 @@ typedef struct { Decl *decls; u32 ndecls; u32 pad; } Program;   /* 16 bytes */
 - EX_BINARY with B_ADD, B_SUB, B_MUL, B_DIV, B_MOD, B_SHL, B_SHR, B_AND, B_XOR, B_OR
 - EX_CAST
 - EX_ARRAY_LIT, nested (`const_initializer = const_expression | const_array`), which is how `[2][3]u8` globals are built
+- EX_STRUCT_LIT, nested (`const_struct` in the grammar), which is how struct globals are built: every entry value is itself a constant initializer
 
-No EX_IDENT, EX_CALL, EX_INDEX, U_DEREF or U_ADDR node can appear in const position; the parser rejects them there. These are the ordinary expression nodes — no separate const-node family exists. Local `let` initializers (ST_LET.init) are unrestricted expressions (§5), including EX_ARRAY_LIT for array-typed bindings (§10). Compile-time evaluation of the subset (unbounded integers, per-`as` narrowing, fit check) is semantic work over these nodes.
+No EX_IDENT, EX_CALL, EX_INDEX, EX_FIELD, U_DEREF or U_ADDR node can appear in const position; the parser rejects them there. These are the ordinary expression nodes — no separate const-node family exists. Local `let` initializers (ST_LET.init) are unrestricted expressions (§5), including EX_ARRAY_LIT for array-typed bindings (§10) and EX_STRUCT_LIT for struct-typed bindings (§4.6). Compile-time evaluation of the subset (unbounded integers, per-`as` narrowing, fit check) is semantic work over these nodes.
 
 ## 9. Coverage: docs/syntax.md to token and node kinds
 
@@ -226,15 +249,16 @@ Every construct of the locked syntax v0.1, section by section; no gaps, nothing 
 |---|---|
 | §2 program, one flat namespace, entry `fn main() -> i32` | Program; DE_FN / DE_LET; the entry rule is a semantic check, no node |
 | §3.1 whitespace and `//` comments | dropped by the lexer: no token, no node |
-| §3.2 identifiers | TK_IDENT with a name Slice; EX_IDENT for reads; name fields in Param, ST_LET, DE_FN, DE_LET, ST_CALL |
-| §3.3 reserved words (12 keywords + 9 type names) | 21 dedicated TokenKinds (§3.1 here) |
+| §3.2 identifiers | TK_IDENT with a name Slice; EX_IDENT for reads; name fields in Param, Field, ST_LET, DE_FN, DE_LET, DE_STRUCT, ST_CALL, EX_FIELD |
+| §3.3 reserved words (13 keywords + 9 type names) | 22 dedicated TokenKinds (§3.1 here) |
 | §3.4 integer literals, decimal/hex/binary | TK_INT_LIT, then EX_INT_LIT (u64 + overflow flag); radix not stored |
-| §3.5 the 28 symbols | 28 dedicated TokenKinds |
+| §3.5 the 30 symbols | 30 dedicated TokenKinds |
 | §3.6 maximal munch, reserved-word precedence | lexer behavior; no layout trace |
 | §4.1 eight integer types, §4.2 bool | TY_PRIM with the 9 PrimKinds |
 | §4.3 pointer `*T` | TY_PTR |
 | §4.4 fixed-size array `[N]T`, N >= 1 | TY_ARRAY (u64 len + overflow flag; `N >= 1` is a checker rule) |
-| §4.5 nothing else (no usize, floats, char, strings, composites) | kind sets closed; no such kinds exist |
+| §4.5 nothing else beyond §4.6 (no usize, floats, char, strings) | kind sets closed; no such kinds exist |
+| §4.6 struct: declaration, named type, field access, literal | DE_STRUCT + Field; TY_NAMED; EX_FIELD; EX_STRUCT_LIT + FieldInit; layout facts are semantic, no AST fields |
 | §5 let / let mut / globals / mandatory initializer / no shadowing | ST_LET and DE_LET (mut flag, name, type, init); scoping and name uniqueness are semantic |
 | §6.1 function definition, params, optional `-> R` | DE_FN + Param array; ret NULL = void |
 | §6.2 `return expr;` / `return;` / structural termination | ST_RETURN (value NULL = `return;`); termination is a semantic check over Block/Stmt |
@@ -256,21 +280,25 @@ Every construct of the locked syntax v0.1, section by section; no gaps, nothing 
 | §9 pointers: deref, address-of, no arithmetic | U_DEREF, U_ADDR, TY_PTR; no other pointer forms |
 | §10 arrays: literal, indexing, no decay, no `.len` | EX_ARRAY_LIT, EX_INDEX, TY_ARRAY; no length or decay nodes |
 | §11 zero implicit behavior | checker guarantees; no AST fields |
-| §12.1 lexical grammar | the TokenKind table (§3.1): 12 + 9 + TK_IDENT + TK_INT_LIT + 28 + TK_EOF = 52 |
-| §12.2 `program`, `top_level_item` | Program; DE_FN / DE_LET |
+| §12.1 lexical grammar | the TokenKind table (§3.1): 13 + 9 + TK_IDENT + TK_INT_LIT + 30 + TK_EOF = 55 |
+| §12.2 `program`, `top_level_item` | Program; DE_FN / DE_LET / DE_STRUCT |
 | §12.2 `function_definition`, `parameter_list`, `parameter`, `return_clause` | DE_FN, Param array, ret NULL or Type |
 | §12.2 `global_let`, `const_initializer`, `const_array` | DE_LET with the §8 subset (nested EX_ARRAY_LIT) |
+| §12.2 `struct_decl`, `field_list`, `field` | DE_STRUCT + Field array (§7 here) |
+| §12.2 `named_type` | TY_NAMED (§4 here) |
+| §12.2 `struct_literal`, `field_init` | EX_STRUCT_LIT + FieldInit (§5 here) |
+| §12.2 `field_suffix` | EX_FIELD (§5 here) |
 | §12.2 `block`, the 8 statement rules, `argument_list` | Block; the 8 StmtKinds; args slices |
-| §12.2 `lvalue`, `lvalue_base`, `index_suffix` | ST_ASSIGN.target restriction (§6 here); parens transparent |
+| §12.2 `lvalue`, `lvalue_base`, `index_suffix`, `field_suffix` | ST_ASSIGN.target restriction (§6 here); parens transparent |
 | §12.2 expression ladder (bitwise_or down to multiplicative) | EX_BINARY with B_OR B_XOR B_AND B_EQ B_NE B_LT B_LE B_GT B_GE B_SHL B_SHR B_ADD B_SUB B_MUL B_DIV B_MOD |
 | §12.2 `cast`, `unary`, `unary_operator` | EX_CAST; EX_UNARY with U_NEG U_BNOT U_NOT U_DEREF U_ADDR |
-| §12.2 `postfix`, `call_suffix`, `index_suffix` | EX_CALL / EX_INDEX chains |
-| §12.2 `primary` (ident, int, bool, array literal, parenthesized) | EX_IDENT, EX_INT_LIT, EX_BOOL_LIT, EX_ARRAY_LIT; parenthesized leaves no node |
+| §12.2 `postfix`, `call_suffix`, `index_suffix`, `field_suffix` | EX_CALL / EX_INDEX / EX_FIELD chains |
+| §12.2 `primary` (ident, int, bool, array literal, struct literal, parenthesized) | EX_IDENT, EX_INT_LIT, EX_BOOL_LIT, EX_ARRAY_LIT, EX_STRUCT_LIT; parenthesized leaves no node |
 | §12.2 `type`, `type_body`, `array_type` | TY_PTR, TY_PRIM, TY_ARRAY |
 | §12.3 parser notes | reflected here: lvalue restriction, const subset, position-decided `*` and type parsing |
 | §13 out of scope | no kinds; all sets closed |
 | §14 rationale | no nodes |
-| §15 annotated example | expressible entirely with the kinds above; used as the layout walkthrough test case |
+| §15 annotated example | expressible entirely with the kinds above (v0.2 adds the struct material of §4.6 here); used as the layout walkthrough test case |
 
 ## 10. Memory model
 
@@ -317,9 +345,11 @@ Ownership and bulk-free points, in full:
 | Token | 24 | 8 |
 | Type | 24 | 8 |
 | Expr | 40 | 8 |
+| FieldInit | 16 | 8 |
 | Stmt | 40 | 8 |
 | Block | 16 | 8 |
 | Param | 16 | 8 |
+| Field | 16 | 8 |
 | Decl | 56 | 8 |
 | Program | 16 | 8 |
 

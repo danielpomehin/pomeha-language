@@ -1,4 +1,4 @@
-Status: draft (2026-12-06)
+Status: draft (2026-12-06); D1–D8 resolved (2026-12-06)
 
 # pomeha — Self-hosting design and porting plan
 
@@ -159,6 +159,7 @@ Consolidation of every open decision this draft states, prepared for user review
 - Priority 2 (speed): zero — the same addressing, no indirection (§3).
 - Porting stages (§4): all modules — runtime (Arena), lexer (Token), ast/parser/sema/codegen (node and name-table records), both container writers (fixup and section records); row 12 is covered only after A1; without it Phase 0 cannot land, so no porting step can start.
 - Recommendation: accept — the precondition of the whole porting plan at no cost to priorities 1–2.
+- Outcome: accept — precondition of the port: the ast.md records are composites; without it Phase 0 cannot land.
 
 **D2 — Addition A2 `union` (§3; row 7): accept or reject.** Untagged variant member inside a struct for Token.v, Expr.u, Stmt.u, Decl.u; the tag discipline stays with the kind/op fields beside it (no tag, no checking).
 - Options: (a) accept as specified — size = largest member, alignment = max member alignment; (b) reject — each node carries all variant fields: Expr grows from 40 to roughly 136 bytes (about 3.4×) and the 64 MiB AST arena holds about 3.4× fewer nodes (§3).
@@ -166,6 +167,7 @@ Consolidation of every open decision this draft states, prepared for user review
 - Priority 2 (speed): the union is plain storage with no checking — no runtime cost (§3); rejecting makes nodes carry all variant fields (Expr about 3.4× larger, §3).
 - Porting stages (§4): lexer (Token.v, step 2) and the node records of parser, sema and codegen (steps 3–5), plus the 64 MiB AST arena sizing.
 - Recommendation: accept — it is what keeps the ported compiler at the ast.md memory model (§1 row 7).
+- Outcome: accept — keeps nodes at the locked ast.md layouts; rejection costs about 3.4× node memory, a direct priority-1 cost.
 
 **D3 — Addition A3 `size_of(T) -> u64` (§3; row 8): accept or reject.** Compile-time constant operator for record sizes: arena and buffer sizing, `arena_alloc(a, n * size_of(Expr))`, per-section buffer capacities, stride arithmetic against the ast.md §10.1 multiple-of-8 rule.
 - Options: (a) accept as specified — a constant expression evaluated by sema for any type, result u64, no runtime code; (b) reject — the port hardcodes one constant per record and every layout change touches several constants with no way to verify them (§3: silent mismatch risk).
@@ -173,6 +175,7 @@ Consolidation of every open decision this draft states, prepared for user review
 - Priority 2 (speed): no runtime code (§3) — it replaces hand-maintained constants with verified ones at compile time only.
 - Porting stages (§4): runtime (arena sizing, §2.4), ast (arena_alloc stride checks), codegen (per-section buffer capacities); setup code of all ported stages.
 - Recommendation: accept — it removes the silent-constant-mismatch risk of the port at zero runtime cost (§3).
+- Outcome: accept — compile-time verification of the ast.md §10.1 layout rules that C gets from static asserts; zero runtime cost.
 
 **D4 — Addition A4 `builtin fn` (§3; row 9): accept or reject.** One keyword with exactly one instance — `fn builtin syscall(n: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64, a6: u64) -> u64` — lowered to the raw `syscall` instruction (§2); Linux target only, a diagnostic under `--target uefi`.
 - Options: (a) accept as specified — sema validates the exact signature, codegen emits the §2 register sequence (number in RAX, args in RDI, RSI, RDX, R10, R8, R9, result in RAX); (b) reject — nothing in v0.1 can emit a `syscall` instruction and assembly is permanently excluded (§13), so the freestanding runtime story of §2 has no mechanism and the porting plan cannot proceed.
@@ -180,6 +183,7 @@ Consolidation of every open decision this draft states, prepared for user review
 - Priority 2 (speed): one instruction per kernel call, zero wrapper overhead (§3).
 - Porting stages (§4): runtime.pomeha is step 1 and the host contact (§5): file input (§2.1), image output (§2.2), diagnostics (§2.3), mmap arenas (§2.4) and argv (§2.5) all lower through it; codegen gains one encoder entry (§2); every later step consumes it.
 - Recommendation: accept — the only stated kernel-contact mechanism left open by the no-assembly and no-FFI exclusions (§2, §3, §13).
+- Outcome: accept — the only kernel-contact mechanism left open under the no-assembly and no-FFI exclusions; without it §2 has no mechanism.
 
 **D5 — Unbounded const-eval representation (§7 item 1; row 11): u128 primitive or wide helpers.** The C implementation's width for "unbounded" const-eval arithmetic is not recorded in the provided docs; the ported sema must reproduce its results.
 - Options: (a) a wider primitive (u128) — deferred with row 11 and excluded until this decision (§3); (b) hand-written wide multiply/divide helpers in pomeha (§7 item 1).
@@ -187,6 +191,7 @@ Consolidation of every open decision this draft states, prepared for user review
 - Priority 2 (speed): const-eval is compile-time work (syntax.md §6.3, §8.6 L3) — user-program speed is unaffected either way; the draft records no compiler-speed difference between the candidates.
 - Porting stages (§4): the sema port (step 4); timing per §7 item 1 — decide by consulting src/sema.c when the port reaches sema; the Phase 0 corpus pins the boundary cases (u64-magnitude products, large shift counts, negative shift counts); nothing before step 4 depends on the choice.
 - Recommendation: keep it deferred per §7 item 1 — decide at the sema port after reading src/sema.c, with bit-identical const-eval results against the C compiler as the gate; u128 stays excluded until then (§3).
+- Outcome: deferred to the sema port (§4 step 4) — decide after reading src/sema.c; u128 stays excluded until then; the gate is bit-identical const-eval against the C compiler.
 
 **D6 — argv mechanism (§7 item 2; §2.5; row 10): /proc/self/cmdline or stub argc/argv.** How the compiler binary gets `--target`, input paths and `-o` while `main` takes no parameters and the stub reads no argc/argv (backend.md §7.2).
 - Options: (a) read `/proc/self/cmdline` (proposed default, §2.5) — sys_open + sys_read until end of file, split on NUL into (off, len) slices; no stub change, no doc revision, explicit in the runtime module; procfs must be mounted, else diagnostic and exit 1; (b) extend the entry stub to store argc/argv into reserved `.data` slots — cheaper arguments and no procfs dependency, but implicit startup state and a conscious backend.md §7.2 revision (§2.5, §7 item 2).
@@ -194,6 +199,7 @@ Consolidation of every open decision this draft states, prepared for user review
 - Priority 2 (speed): (b) makes arguments cheaper (§2.5); (a) pays one procfs read and NUL split at startup.
 - Porting stages (§4): runtime.pomeha (argv parse) and main.pomeha (step 8); decide before porting main.pomeha (§7 item 2); either way the rest of the plan is unaffected — runtime.pomeha hides the choice behind one function (§7 item 2).
 - Recommendation: (a) /proc/self/cmdline — the draft's proposed default (§2.5); revisit (b) only if procfs-unavailable environments matter.
+- Outcome: option (a) — /proc/self/cmdline.
 
 **D7 — Exact syntax of A1–A4 (§7 item 3): defer to the Phase 0 design tasks or pre-decide now.** The declaration forms, the cast placement in builtin calls, and whether size_of is written `size_of(T)` or as a keyword operator; this doc fixes only their semantics and justification (§3).
 - Options: (a) defer all exact syntax to the four Phase 0 design tasks, as §7 item 3 states; (b) pre-decide forms in this review — the draft names one concrete fork: `size_of(T)` call form versus keyword-operator form.
@@ -201,6 +207,7 @@ Consolidation of every open decision this draft states, prepared for user review
 - Priority 2 (speed): none — the lowering does not depend on the spelling.
 - Porting stages (§4): the Phase 0 spec tasks (each addition's syntax.md v0.2 revision, ast.md node additions if touched), the C implementations, and the ported lexer/parser/sema/codegen that must parse the chosen forms.
 - Recommendation: defer to the Phase 0 design tasks (§7 item 3) — the plan needs the semantics, which §3 already fixes; the spelling can follow each design task.
+- Outcome: option (a) — exact A1–A4 syntax deferred to each Phase 0 design task.
 
 **D8 — Sema-facts and codegen buffer capacities (§7 item 4): confirm the drafted path or fix values now.** ast.md §10.1 fixes only the token (32 MiB) and AST (64 MiB) arenas; the other stages' capacities for the self-hosted binary are not yet fixed.
 - Options: (a) confirm the drafted path — each stage's own design task fixes its capacity, starting from the C values (§7 item 4); (b) fix specific capacities in this review.
@@ -208,3 +215,4 @@ Consolidation of every open decision this draft states, prepared for user review
 - Priority 2 (speed): none recorded — exhaustion is a fail-fast correctness concern (§2.4), not a performance one.
 - Porting stages (§4): common.pomeha holds the capacity constants (§5); runtime.pomeha (arena setup), sema (facts arena) and codegen (per-section buffers) consume them.
 - Recommendation: (a) as drafted — start from the C values and refine in each stage's design task (§7 item 4).
+- Outcome: option (a) — capacities start from the C values and are fixed by each stage's design task.

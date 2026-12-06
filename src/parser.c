@@ -1,8 +1,8 @@
 /* parser.c — pomeha stage 2: token stream -> syntax tree (architecture.md
-   §1–§2). Implements the full v0.1 grammar of docs/syntax.md §12.2 as plain
+   §1–§2). Implements the full v0.2 grammar of docs/syntax.md §12.2 as plain
    recursive descent (§12.3: each rule maps to one function; the §8.1 ladder
    is encoded by nesting EX_BINARY with op tags). Builds the docs/ast.md
-   (T6) node layouts in the static AST arena.
+   (T6, revised by T21) node layouts in the static AST arena.
 
    Memory: every sibling list is one arena bump (ast.md §5, §1). Counts are
    known before each list is allocated: parameters, arguments and elements
@@ -58,7 +58,7 @@ void arena_reset(Arena *a)
 static const char * const TOK_NAME[TK_EOF + 1] = {
     /* keywords */
     "'as'", "'break'", "'continue'", "'else'", "'false'", "'fn'",
-    "'if'", "'let'", "'mut'", "'return'", "'true'", "'while'",
+    "'if'", "'let'", "'mut'", "'return'", "'struct'", "'true'", "'while'",
     /* primitive type names */
     "'bool'", "'i8'", "'i16'", "'i32'", "'i64'",
     "'u8'", "'u16'", "'u32'", "'u64'",
@@ -68,7 +68,7 @@ static const char * const TOK_NAME[TK_EOF + 1] = {
     "'('", "')'", "'{'", "'}'", "'['", "']'",
     "','", "';'", "':'", "'->'", "'='", "'=='", "'!='",
     "'<'", "'<='", "'>'", "'>='", "'+'", "'-'", "'*'", "'/'",
-    "'%'", "'<<'", "'>>'", "'&'", "'|'", "'^'", "'~'", "'!'",
+    "'%'", "'<<'", "'>>'", "'&'", "'|'", "'^'", "'~'", "'!'", "'.'",
     /* terminator */
     "end of file",
 };
@@ -326,9 +326,11 @@ static u32 count_stmts(Parser *ps, u32 brace_idx)
     return n;
 }
 
-/* Top-level items of the whole file: 'fn' or 'let' at brace depth 0.
-   Braces exist only as function bodies; a global 'let' initializer contains
-   no braces, so every 'let' inside a body sits at depth >= 1. */
+/* Top-level items of the whole file: 'fn', 'let' or 'struct' at brace
+   depth 0. Braces exist in function bodies, struct declarations and struct
+   literals; no 'fn'/'let'/'struct' token can appear inside a struct body
+   (fields are "identifier ':' type") or a struct literal (field inits are
+   expressions), so every such token inside braces sits at depth >= 1. */
 static u32 count_decls(Parser *ps)
 {
     u32 n = 0;
@@ -341,7 +343,7 @@ static u32 count_decls(Parser *ps)
         } else if (k == TK_RBRACE) {
             if (brd)
                 brd--;
-        } else if (brd == 0 && (k == TK_FN || k == TK_LET)) {
+        } else if (brd == 0 && (k == TK_FN || k == TK_LET || k == TK_STRUCT)) {
             n++;
         }
     }
@@ -418,6 +420,18 @@ static Type *parse_type(Parser *ps)
         body->pad = 0;
         body->u.arr.len = len;
         body->u.arr.elem = elem;
+    } else if (cur_kind(ps) == TK_IDENT) {
+        /* named_type: a struct type name (docs/syntax.md §4.6). Position
+           decides: after ':', '->' and 'as' an identifier is a type. */
+        body = type_alloc(ps);
+        if (!body)
+            return NULL;
+        body->kind = (u8)TY_NAMED;
+        body->prim = 0;
+        body->int_of = 0;
+        body->pad = 0;
+        body->u.name = ps->toks[ps->pos].v.name;
+        adv(ps);
     } else {
         err_expected(ps, "type");
         return NULL;
@@ -457,6 +471,7 @@ static void parse_unary(Parser *ps, Expr *out);
 static void parse_postfix(Parser *ps, Expr *out);
 static void parse_primary(Parser *ps, Expr *out);
 static void parse_array_literal(Parser *ps, Expr *out);
+static void parse_struct_literal(Parser *ps, Expr *out);
 static Expr *parse_args(Parser *ps, u32 lp, u32 *nargs_out);
 static void parse_lvalue(Parser *ps, Expr *out);
 
@@ -619,10 +634,11 @@ static void parse_unary(Parser *ps, Expr *out)
     out->u.un.operand = operand;
 }
 
-/* postfix = primary { index_suffix | call_suffix }; chains interleave
-   (f(x)(y), f(x)[i], a[i][j]). EX_CALL.callee and EX_INDEX.base are full
-   expressions; the grammar accepts forms the checker rejects
-   (docs/ast.md §5). */
+/* postfix = primary { index_suffix | call_suffix | field_suffix }; chains
+   interleave (f(x)(y), f(x)[i], a[i][j], s.a[i].b, (*p).x). EX_CALL.callee,
+   EX_INDEX.base and EX_FIELD.base are full expressions; the grammar accepts
+   forms the checker rejects (docs/ast.md §5). A field suffix spans its base
+   (the same START rule as EX_INDEX, docs/ast.md §2). */
 static void parse_postfix(Parser *ps, Expr *out)
 {
     parse_primary(ps, out);
@@ -649,6 +665,19 @@ static void parse_postfix(Parser *ps, Expr *out)
             expr_fill(out, (u8)EX_INDEX, 0, 0, base->span);
             out->u.idx.base = base;
             out->u.idx.index = index;
+        } else if (k == TK_DOT) {
+            Slice name;
+            Expr *base;
+            adv(ps);
+            if (!expect_ident(ps, &name, "field name"))
+                return;
+            base = expr_alloc(ps);
+            if (!base)
+                return;
+            *base = *out;
+            expr_fill(out, (u8)EX_FIELD, 0, 0, base->span);
+            out->u.fld.base = base;
+            out->u.fld.name = name;
         } else if (k == TK_LPAREN) {
             u32 lp = ps->pos;
             u32 nargs = 0;
@@ -712,8 +741,8 @@ static Expr *parse_args(Parser *ps, u32 lp, u32 *nargs_out)
     return args;
 }
 
-/* primary = identifier | integer_literal | boolean_literal
-           | array_literal | parenthesized. Parenthesized leaves no node:
+/* primary = identifier | integer_literal | boolean_literal | array_literal
+           | struct_literal | parenthesized. Parenthesized leaves no node:
            the inner expression is built directly into out, so its span is
            the inner expression's first token (docs/ast.md §1, §9). */
 static void parse_primary(Parser *ps, Expr *out)
@@ -742,6 +771,9 @@ static void parse_primary(Parser *ps, Expr *out)
         return;
     case TK_LBRACKET:
         parse_array_literal(ps, out);
+        return;
+    case TK_LBRACE:
+        parse_struct_literal(ps, out);
         return;
     case TK_LPAREN:
         adv(ps);
@@ -800,10 +832,69 @@ static void parse_array_literal(Parser *ps, Expr *out)
     out->u.arr.pad = 0;
 }
 
-/* lvalue = "*" lvalue | lvalue_base { index_suffix };
+/* struct_literal = "{" [ field_init { "," field_init } ] "}": zero or more
+   entries, each "identifier ":" expression" (docs/syntax.md §4.6). The empty
+   form parses and is rejected by the checker (struct literal with 0 fields);
+   the type of the literal comes from the position's expected type, exactly
+   like an array literal. The '{' leaves the node; its span is the '{'. */
+static void parse_struct_literal(Parser *ps, Expr *out)
+{
+    Token *lb = cur_tok(ps);
+    u32 lb_idx = ps->pos;
+    u32 n;
+    u32 i;
+    FieldInit *inits;
+
+    adv(ps);
+    if (cur_kind(ps) == TK_RBRACE) {
+        adv(ps);   /* the empty literal consumes its '}' like a filled one */
+        expr_fill(out, (u8)EX_STRUCT_LIT, 0, 0, lb->span);
+        out->u.slit.inits = NULL;
+        out->u.slit.ninits = 0;
+        out->u.slit.pad = 0;
+        return;
+    }
+    n = count_list(ps, lb_idx, TK_COMMA) + 1;
+    inits = (FieldInit *)ast_alloc(ps, (u64)n * sizeof(FieldInit));
+    if (!inits)
+        return;
+    i = 0;
+    while (!ps->err) {
+        if (i == n) {
+            err_count(ps);
+            return;
+        }
+        if (!expect_ident(ps, &inits[i].name, "field name"))
+            return;
+        if (!expect(ps, TK_COLON, "':'"))
+            return;
+        inits[i].val = expr_alloc(ps);
+        if (!inits[i].val)
+            return;
+        parse_expression(ps, inits[i].val);
+        if (ps->err)
+            return;
+        i++;
+        if (cur_kind(ps) == TK_COMMA)
+            adv(ps);
+        else
+            break;
+    }
+    if (ps->err)
+        return;
+    if (!expect(ps, TK_RBRACE, "'}'"))
+        return;
+    expr_fill(out, (u8)EX_STRUCT_LIT, 0, 0, lb->span);
+    out->u.slit.inits = inits;
+    out->u.slit.ninits = n;
+    out->u.slit.pad = 0;
+}
+
+/* lvalue = "*" lvalue | lvalue_base { index_suffix | field_suffix };
    lvalue_base = identifier | "(" lvalue ")". Builds the same node kinds as
    expressions (ast.md §6: the target is an EX_IDENT, a U_DEREF chain, or an
-   EX_INDEX chain over those); parenthesized lvalue bases leave no node. */
+   EX_INDEX / EX_FIELD chain over those); parenthesized lvalue bases leave no
+   node. Field targets assign the FIELD, never the whole struct. */
 static void parse_lvalue(Parser *ps, Expr *out)
 {
     if (cur_kind(ps) == TK_STAR) {
@@ -838,34 +929,54 @@ static void parse_lvalue(Parser *ps, Expr *out)
         return;
     }
 
-    while (cur_kind(ps) == TK_LBRACKET) {
-        Expr *index;
-        Expr *base;
-        adv(ps);
-        index = expr_alloc(ps);
-        if (!index)
+    for (;;) {
+        u8 k = cur_kind(ps);
+        if (k == TK_LBRACKET) {
+            Expr *index;
+            Expr *base;
+            adv(ps);
+            index = expr_alloc(ps);
+            if (!index)
+                return;
+            parse_expression(ps, index);
+            if (ps->err)
+                return;
+            if (!expect(ps, TK_RBRACKET, "']'"))
+                return;
+            base = expr_alloc(ps);
+            if (!base)
+                return;
+            *base = *out;
+            expr_fill(out, (u8)EX_INDEX, 0, 0, base->span);
+            out->u.idx.base = base;
+            out->u.idx.index = index;
+        } else if (k == TK_DOT) {
+            Slice name;
+            Expr *base;
+            adv(ps);
+            if (!expect_ident(ps, &name, "field name"))
+                return;
+            base = expr_alloc(ps);
+            if (!base)
+                return;
+            *base = *out;
+            expr_fill(out, (u8)EX_FIELD, 0, 0, base->span);
+            out->u.fld.base = base;
+            out->u.fld.name = name;
+        } else {
             return;
-        parse_expression(ps, index);
-        if (ps->err)
-            return;
-        if (!expect(ps, TK_RBRACKET, "']'"))
-            return;
-        base = expr_alloc(ps);
-        if (!base)
-            return;
-        *base = *out;
-        expr_fill(out, (u8)EX_INDEX, 0, 0, base->span);
-        out->u.idx.base = base;
-        out->u.idx.index = index;
+        }
     }
 }
 
 /* ---- constant initializer subset (docs/syntax.md §6.3, §12.2;
    docs/ast.md §8). The initializer is parsed as an ordinary expression and
    then restricted: only literals, unary - and ~, the binary operators
-   + - * / % << >> & | ^, 'as' casts and array literals (nested). No
-   identifiers, calls, indexing, deref or address-of; the comparisons and
-   '!' are not const operators either. The parser rejects the rest here. */
+   + - * / % << >> & | ^, 'as' casts, array literals (nested) and struct
+   literals whose every field value is itself constant (nested). No
+   identifiers, calls, indexing, field access, deref or address-of; the
+   comparisons and '!' are not const operators either. The parser rejects
+   the rest here. */
 static void check_const_init(Parser *ps, const Expr *e)
 {
     static const u8 OPS[10] = { B_ADD, B_SUB, B_MUL, B_DIV, B_MOD,
@@ -890,6 +1001,14 @@ static void check_const_init(Parser *ps, const Expr *e)
         return;
     case EX_INDEX:
         set_err(ps, e->span.line, e->span.col, "index in constant initializer");
+        return;
+    case EX_FIELD:
+        set_err(ps, e->span.line, e->span.col,
+                "field access in constant initializer");
+        return;
+    case EX_STRUCT_LIT:
+        for (i = 0; i < e->u.slit.ninits; i++)
+            check_const_init(ps, e->u.slit.inits[i].val);
         return;
     case EX_ARRAY_LIT:
         for (i = 0; i < e->u.arr.nelems; i++)
@@ -1300,6 +1419,64 @@ static void parse_global_let(Parser *ps, Decl *d)
     d->u.let.init = init;
 }
 
+/* struct_decl = "struct" identifier "{" field_list "}" with
+   field_list = field { "," field }, at least one field, no trailing comma
+   (docs/syntax.md §4.6, §12.2). Duplicate fields, recursive layouts and
+   value rules are checker rules (sema); the grammar accepts their shapes.
+   The empty form and a trailing comma fail on the expected field name. */
+static void parse_struct_decl(Parser *ps, Decl *d)
+{
+    Span span = cur_tok(ps)->span;
+    Slice name;
+    u32 lb;
+    u32 nfields = 0;
+    Field *fields = NULL;
+
+    adv(ps);
+    if (!expect_ident(ps, &name, "identifier after 'struct'"))
+        return;
+    lb = ps->pos;
+    if (!expect(ps, TK_LBRACE, "'{'"))
+        return;
+    {
+        u32 n = count_list(ps, lb, TK_COMMA) + 1;
+        u32 i = 0;
+        fields = (Field *)ast_alloc(ps, (u64)n * sizeof(Field));
+        if (!fields)
+            return;
+        for (;;) {
+            Field *f;
+            if (i == n) {
+                err_count(ps);
+                return;
+            }
+            /* field = identifier ":" type (docs/ast.md §7); a trailing
+               comma makes the next field name required */
+            f = &fields[i];
+            if (!expect_ident(ps, &f->name, "field name"))
+                return;
+            if (!expect(ps, TK_COLON, "':'"))
+                return;
+            f->ty = parse_type(ps);
+            if (ps->err)
+                return;
+            i++;
+            if (cur_kind(ps) == TK_COMMA)
+                adv(ps);
+            else
+                break;
+        }
+        nfields = i;
+    }
+    if (!expect(ps, TK_RBRACE, "'}'"))
+        return;
+    decl_fill(d, (u8)DE_STRUCT, 0, span);
+    d->u.strct.name = name;
+    d->u.strct.fields = fields;
+    d->u.strct.nfields = nfields;
+    d->u.strct.pad = 0;
+}
+
 /* program = { top_level_item }: one flat declaration list in source order
    (docs/ast.md §7). One run parses one file (see Parser in parser.h). */
 static void parse_program(Parser *ps)
@@ -1323,9 +1500,10 @@ static void parse_program(Parser *ps)
     }
     prog->decls = decls;
     while (!ps->err && cur_kind(ps) != TK_EOF) {
-        /* The count guard sits inside the branches: only the fn/let paths
-           write decls[i], so any other token reaches the dispatch error
-           ("expected 'fn' or 'let'") instead of a count mismatch. */
+        /* The count guard sits inside the branches: only the fn/let/struct
+           paths write decls[i], so any other token reaches the dispatch
+           error ("expected 'fn', 'let' or 'struct'") instead of a count
+           mismatch. */
         if (cur_kind(ps) == TK_FN) {
             if (i == n) {
                 err_count(ps);
@@ -1344,8 +1522,17 @@ static void parse_program(Parser *ps)
             if (ps->err)
                 return;
             i++;
+        } else if (cur_kind(ps) == TK_STRUCT) {
+            if (i == n) {
+                err_count(ps);
+                return;
+            }
+            parse_struct_decl(ps, &decls[i]);
+            if (ps->err)
+                return;
+            i++;
         } else {
-            err_expected(ps, "'fn' or 'let'");
+            err_expected(ps, "'fn', 'let' or 'struct'");
             return;
         }
     }

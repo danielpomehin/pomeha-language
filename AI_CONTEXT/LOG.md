@@ -17,3 +17,6 @@ T15 Wire Linux target into main.c, first ELF run
 T16 Linux integration check script
 T17 Self-hosting design and porting plan
 T18 Consolidate selfhosting decisions for user review
+T19 Refresh README.md implementation status
+T20 Record D1-D8 outcomes in selfhosting.md
+T21 Addition A1 struct: syntax v0.2 and C implementation
