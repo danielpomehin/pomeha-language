@@ -11,3 +11,5 @@ T9 Parser with AST dump and unit tests
 T10 Semantic analysis stage with unit tests
 T11 Wire the sema stage into src/main.c
 T12 Backend: x86_64 codegen and PE32+ writer for UEFI
+T13 Wire UEFI target into main.c, first .efi verified
+T14 ELF64 SysV writer with host unit tests

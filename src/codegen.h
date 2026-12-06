@@ -35,15 +35,18 @@ enum {
 
 typedef struct {
     const char *name;            /* CLI name (architecture.md §4) */
-    u8 int_arg_regs[4];          /* ordered integer argument registers */
-    u32 n_int_arg_regs;          /* register argument count; 5+ on the stack */
+    u8 int_arg_regs[6];          /* ordered integer argument registers
+                                    (SysV: 6 per §7.3, MS x64: 4) */
+    u32 n_int_arg_regs;          /* register argument count; args beyond it
+                                    go on the stack */
     u8 int_ret_reg;              /* integer return register */
     u8 callee_saved_int[7];      /* fixed push order: R15 down to R8, then
                                     RBX, then RSI/RDI where nonvolatile */
     u32 n_callee_saved_int;
     u32 shadow_space_bytes;      /* MS x64: 32; SysV: 0 */
     u32 stack_arg_base;          /* first stack argument at callee entry:
-                                    40 (8 return address + 32 shadow) */
+                                    40 (MS x64: 8 return address + 32 shadow)
+                                    / 8 (SysV: 8 return address) */
     u32 stack_align;             /* 16 on both targets */
     u32 red_zone;                /* 0 on both (backend.md §5) */
 } Target;
@@ -51,6 +54,10 @@ typedef struct {
 /* Defined in pe.c (the UEFI target file of this task, see the header
    note): descriptor values + PE32+ image writer. */
 extern const Target target_uefi;
+
+/* Defined in elf.c (the Linux target file, same split as pe.c): SysV
+   descriptor values + ELF64 image writer. */
+extern const Target target_linux;
 
 /* ---- backend output model (docs/backend.md §2–§3) ---- */
 
@@ -147,5 +154,11 @@ int codegen_run(Codegen *cg);
    and *size at its byte length. Returns 1 on capacity or format failure
    (sticky message in err_msg when err_out is not NULL). */
 int pe_write(Codegen *cg, u8 **image, u64 *size, const char **err_msg);
+
+/* ---- ELF64 writer (elf.c): layout, one fixup patch pass, serialization ----
+   (backend.md §2 steps 2–4; §7.1 image format). Same contract as pe_write;
+   ABS64 slots resolve statically to the fixed 0x400000 ET_EXEC base
+   (backend.md §3.3, §7.1) — no .reloc on this target. */
+int elf_write(Codegen *cg, u8 **image, u64 *size, const char **err_msg);
 
 #endif /* POMEHA_CODEGEN_H */

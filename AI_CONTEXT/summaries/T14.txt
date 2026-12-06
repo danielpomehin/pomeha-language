@@ -1,0 +1,4 @@
+src/elf.c | New ELF64 SysV writer: SysV descriptor values, header-page layout, one fixup patch pass, static ABS64, explicit errors, zero dependencies.
+src/codegen.h | Declares elf_write and target_linux beside the pe.c pair; int_arg_regs widened to 6 for SysV; stack_arg_base comment updated.
+tests/test_elf.c | New host tests, own main: ELF/program header fields, section layout, fixup resolution incl. ABS64, explicit §7 error paths.
+AI_CONTEXT/summaries/T14.txt | T14 summaries: one path | summary line per file created or changed by this task.

@@ -1,0 +1,18 @@
+// T13 UEFI integration sample (docs/testing.md, layer 2: pomeha v0.1 has
+// no output facilities, docs/syntax.md §13, so a computed value is stored
+// at a fixed guest address and read back with the QEMU monitor pmemsave).
+// Minimal valid v0.1 program; exercises locals, runtime add, int->pointer
+// cast, deref store and the fn main() -> i32 entry contract.
+//
+// Result address: 0x1000000 (guest physical, RAM under OVMF/QEMU).
+// Expected bytes at that address: 2a 00 00 00 00 00 00 00
+// (u64 42 little-endian; the sum 40 + 2 is computed at run time).
+// tools/uefi_check.sh encodes exactly these values.
+
+fn main() -> i32 {
+    let a: u64 = 40;
+    let b: u64 = 2;
+    let p: *u64 = 0x1000000 as *u64;
+    *p = a + b;
+    return 0;
+}
