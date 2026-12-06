@@ -1,0 +1,2 @@
+src/codegen.c | Entry stub splits on the ABI descriptor: with shadow space 0 (SysV, Linux only) _Start calls main, moves the i32 result to RDI, loads 231 into RAX and emits the exit_group syscall per backend.md section 7.2, with no ret, so _Start never returns and the process exits with main's return value; new syscall_instr helper (0F 05); UEFI path unchanged.
+AI_CONTEXT/summaries/T22.txt | T22 summaries: exit_group termination added to the Linux entry stub in src/codegen.c.

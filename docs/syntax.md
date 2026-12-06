@@ -1,10 +1,10 @@
-Status: v0.2 (2026-12-06; revised from locked v0.1 by task T21 under the §13 process)
+Status: v0.3 (2026-12-06; v0.2 by task T21, union by task T23; each under the §13 process)
 
-# pomeha v0.2 — Language Syntax
+# pomeha v0.3 — Language Syntax
 
-Normative syntax definition for pomeha (task T1; revised by T21). One choice per construct, no alternatives. Compile target: x86_64. Compiler targets, stated identically in all design docs: first target UEFI x86_64 (PE32+), second Linux x86_64 (ELF64), QEMU+OVMF test-only (docs/backend.md, docs/testing.md). Source files: ASCII, extension `.pomeha`.
+Normative syntax definition for pomeha (task T1; revised by T21 and T23). One choice per construct, no alternatives. Compile target: x86_64. Compiler targets, stated identically in all design docs: first target UEFI x86_64 (PE32+), second Linux x86_64 (ELF64), QEMU+OVMF test-only (docs/backend.md, docs/testing.md). Source files: ASCII, extension `.pomeha`.
 
-v0.2 adds exactly one construct to locked v0.1: `struct` (addition A1, docs/selfhosting.md §3, accepted as decision D1). Everything else is unchanged v0.1 text. No other construct (union, size_of, builtin, ...) is added or specced (§13).
+v0.2 added exactly one construct to locked v0.1: `struct` (addition A1, docs/selfhosting.md §3, accepted as decision D1). v0.3 adds exactly one construct to v0.2: `union` (addition A2, docs/selfhosting.md §3, accepted as decision D2). Everything else is unchanged v0.2 text. No other construct (size_of, builtin, ...) is added or specced (§13).
 
 ## 1. Design rules
 
@@ -12,14 +12,14 @@ Priorities, in order (PROJECT.md): 1 minimal memory, 2 speed, 3 explicitness, 4 
 
 - R1 — One obvious way per construct. No alternatives, no sugar, no overloading.
 - R2 — Fully explicit. No implicit conversions, no implicit initialization, no implicit dereference, no implicit address-of, no array decay, no truthiness, no inference for typed values. The checklist in §11 is binding.
-- R3 — Small regular keyword set: 13 keywords, 9 reserved type names (§3.3).
+- R3 — Small regular keyword set: 14 keywords, 9 reserved type names (§3.3).
 - R4 — Control flow exists only in `if`, `while`, `break`, `continue`, `return`. Operators never branch: no short-circuit, no reordering (§8.3, §8.4).
 - R5 — Core semantics are fully defined; nothing is unspecified or undefined. The only platform-dependent behaviors are listed in §8.5 and are fixed for x86_64.
 
 ## 2. Program structure and entry point
 
-- A program is the set of `.pomeha` files passed to one compiler invocation. They share one flat namespace for all functions, globals and struct types (§4.6). Declaration order is irrelevant; the compiler resolves names in two passes. Duplicate top-level names are a compile error.
-- A file is a sequence of top-level items: function definitions (§6), global `let` declarations (§5), and struct declarations (§4.6). Nothing else may appear at top level. Functions cannot be nested; struct declarations cannot be nested.
+- A program is the set of `.pomeha` files passed to one compiler invocation. They share one flat namespace for all functions, globals and struct and union types (§4.6, §4.7). Declaration order is irrelevant; the compiler resolves names in two passes. Duplicate top-level names are a compile error.
+- A file is a sequence of top-level items: function definitions (§6), global `let` declarations (§5), and struct (§4.6) and union (§4.7) declarations. Nothing else may appear at top level. Functions cannot be nested; struct and union declarations cannot be nested.
 - Entry point: the program contains exactly one function named `main`, with exactly the signature `fn main() -> i32`. Its result is the exit code. Otherwise `main` is an ordinary function.
 - There is no startup code written in pomeha and no initialization phase: globals are compile-time initialized data (§5), and the first pomeha code that executes is `main`.
 
@@ -33,12 +33,12 @@ Priorities, in order (PROJECT.md): 1 minimal memory, 2 speed, 3 explicitness, 4 
 ### 3.2 Identifiers
 
 - Syntax: `[A-Za-z_][A-Za-z0-9_]*`, ASCII only, case-sensitive, no length limit.
-- Reserved: the 13 keywords and 9 type names of §3.3 cannot be used as identifiers.
+- Reserved: the 14 keywords and 9 type names of §3.3 cannot be used as identifiers.
 - Conventions (not enforced): `snake_case` for functions, variables, parameters and mutable globals; `UPPER_SNAKE_CASE` for immutable globals; `PascalCase` for struct types.
 
 ### 3.3 Reserved words
 
-- Keywords: `as break continue else false fn if let mut return struct true while`
+- Keywords: `as break continue else false fn if let mut return struct true union while`
 - Primitive type names: `bool i8 i16 i32 i64 u8 u16 u32 u64`
 - `true` and `false` are the boolean literals (§8.2).
 
@@ -89,23 +89,37 @@ N is an integer literal >= 1; T is any type. Size N·size(T), alignment of T, el
 
 ### 4.5 Nothing else
 
-Apart from the struct types of §4.6: no usize/isize, no floats, no char, no strings, no enums, no unions, no type aliases, no slices, no function pointers, no tuples (§13).
+Apart from the struct types of §4.6 and the union types of §4.7: no usize/isize, no floats, no char, no strings, no enums, no type aliases, no slices, no function pointers, no tuples (§13).
 
 ### 4.6 struct — named composite record (v0.2)
 
 - Declaration, top level only: `struct Name { field: T, field2: T2 }` — a comma-separated field list, each field `identifier ":" type`, at least one field. There is no trailing comma and no empty struct. Struct names live in the one flat namespace of §2; a duplicate is a compile error.
 - A struct type is named by its identifier wherever a type is written (`let p: Point`, `param: *Point`, `field: [4]Point`). Position decides: after `:`, `->` and `as` an identifier is a named type (§12.3). Two struct types are the same type exactly when they have the same name; there is no aliasing.
-- Layout is fully determined and admits no packing options. Fields are laid out in declaration order, each at its natural alignment: 1/2/4/8 by primitive width (§4.1, bool 1), 8 for pointers and for nested composites (struct fields and array fields of composites); an array field `f: [N]T` occupies N·size(T) with the alignment of T. The struct's alignment is the maximum field alignment; its size is the final offset rounded up to that alignment. Example: `struct S { a: u8, b: u32, c: u16 }` places a at 0, b at 4, c at 8; alignment 4; size 12.
-- A struct type must not contain itself, directly or indirectly, through value fields: every chain of value fields must reach a primitive, a pointer or an array of those. A struct may contain pointers to itself and to other structs; declaration order and mutual references are fine (two-pass resolution, §2). A recursive value chain is a compile error.
+- Layout is fully determined and admits no packing options. Fields are laid out in declaration order, each at its natural alignment: 1/2/4/8 by primitive width (§4.1, bool 1), 8 for pointers and for nested composites (struct fields, union fields and array fields of composites); an array field `f: [N]T` occupies N·size(T) with the alignment of T. The struct's alignment is the maximum field alignment; its size is the final offset rounded up to that alignment. Example: `struct S { a: u8, b: u32, c: u16 }` places a at 0, b at 4, c at 8; alignment 4; size 12.
+- A struct type must not contain itself, directly or indirectly, through value fields: every chain of value fields — through structs and unions alike (§4.7) — must reach a primitive, a pointer or an array of those. A struct may contain pointers to itself and to other structs; declaration order and mutual references are fine (two-pass resolution, §2). A recursive value chain is a compile error.
 - Composites are storage, not values. A struct value cannot be assigned, passed as an argument, or returned (§5, §6.4, §7.2); every whole-struct copy is a compile error. Pass a pointer instead: `&p` is `*Point`, and `&p.x` is `*u32` for a field x.
 - Field access is written `x.f` on a struct-typed binding or expression, and `(*p).f` through a pointer (the dereference is always written; there is no `->`, no implicit dereference — §11.3). `p.f` on a pointer is a compile error. Access chains compose: `x.f.g`, `x.f[i]`, `a[i].f`, `(*p).f.g`.
 - Assignment to a field, `x.f = expr;` (§7.2), stores exactly the field's type at the field's address; it is allowed on `mut` bindings and through pointers, like every assignment (§5). Fields of an immutable binding cannot be assigned.
 - Initializers are full explicit field lists: `{ field: expr, field2: expr2 }` with every field of the struct named exactly once, in declaration order, each value of exactly the field's type (literals fit per §8.6). No zero-fill, no partial initialization, no positional literals. A struct literal is allowed only as the initializer of a struct-typed binding (local or global), exactly like array literals (§10); a struct literal with a missing, extra, unknown or out-of-order field is a compile error.
 - A struct global's initializer is a constant initializer (§6.3): every field value is a constant. There is no runtime initialization pass; the image holds the fields' bytes at their layout positions with the padding bytes present (written as 0, never read).
 
+### 4.7 union — untagged variant storage (v0.3)
+
+- Declaration, top level only: `union Name { member: T, member2: T2 }` — a comma-separated member list, each member `identifier ":" type`, at least one member. There is no trailing comma and no empty union. Union names live in the one flat namespace of §2, together with functions, globals and struct types; a duplicate is a compile error. Member names must be unique within one union; a duplicate member name is a compile error.
+- A union type is named by its identifier wherever a type is written (`let c: Cell`, `param: *Cell`, `field: [4]Cell`, a struct field, a union member, an array element). Two union types are the same type exactly when they have the same name; there is no aliasing between distinct declarations.
+- Layout is fully determined and admits no packing options. All members start at offset 0 and overlap: every member occupies the union's first byte. A member's alignment follows the struct field rule (§4.6): 1/2/4/8 by primitive width (bool 1), 8 for pointers and composites. The union's alignment is the maximum member alignment; its size is the largest member size rounded up to that alignment; the bytes between the largest member's end and the union's end are padding (written as 0, never read). Example: `union V { a: [3]u8, b: u16 }` places a at 0..2 and b at 0..1; alignment 2; size 4, byte 3 is padding.
+- Member types follow the struct field rules (§4.6): any type is allowed — primitives, bool, pointers, arrays, structs, unions. A union type must not contain itself, directly or indirectly, through value members: every chain of value fields and members — through structs and unions alike — must reach a primitive, a pointer or an array of those. A union may contain pointers to itself, to structs and to other unions; declaration order and mutual references between structs and unions are fine (two-pass resolution, §2). A recursive value chain is a compile error.
+- Unions are storage, not values. A union value cannot be assigned, passed as an argument, or returned (§5, §6.4, §7.2); every whole-union copy is a compile error. Pass a pointer instead: `&c` is `*Cell`, and `&c.m` is `*T` for a member m of type T — the same address for every member of the union.
+- Member access is written `c.m` on a union-typed binding or expression, and `(*p).m` through a pointer (the dereference is always written; there is no `->`, no implicit dereference — §11.3). `p.m` on a pointer is a compile error. Access chains compose with field access and indexing in both directions: `n.u.num` (a struct field of union type), `c.halves[i]` (a member of array type), `u.s.f` (a member of struct type).
+- The language adds no discrimination: there is no tag, no checking, no "current member". All members share one storage; reading any member is defined and loads the bytes at its position with its type (a bool member applies §4.2). Which member is meaningful is decided by the program's own tag — a kind or op field stored beside the union — fully explicit, in the programmer's hands.
+- Assignment to a member, `c.m = expr;` (§7.2), stores exactly the member's type at the union's address; it is allowed on `mut` bindings and through pointers, like every assignment (§5). Members of an immutable binding cannot be assigned.
+- Initializers are explicit and mandatory (§11.2): `{ member: expr }` — exactly one member, named, with a value exactly of the member's type (literals fit per §8.6). The initializer defines every byte of the union's storage: the member's bytes at offset 0, and 0 for the remaining bytes, for locals and in the image alike; this written-as-0 rule is part of the explicit initializer's defined effect, the same discipline as composite padding (§4.6), never a default value. A union literal is allowed only as the initializer of a union-typed binding (local or global), exactly like array literals (§10) and struct literals (§4.6). The expected type decides the reading of a `{ ... }` literal: full field list for a struct (§4.6), exactly one member for a union.
+- A union global's initializer is a constant initializer (§6.3): the member value is a constant. There is no runtime initialization pass; the image holds the member's bytes at offset 0 and 0 for every remaining byte of the union's size.
+- Rejected programs (each a compile error), by class. Declaration: an empty union, a trailing comma, a duplicate union name in the flat namespace, a duplicate member name, a recursive value chain. Literal: zero members, two or more members, an unknown member name, a member value of the wrong type, a union literal outside a union-typed initializer. Access and copy: an unknown member in access or assignment, member syntax on a non-union expression, `.m` on a union pointer without an explicit dereference, whole-union assignment, argument passing or return.
+
 ## 5. Variables and bindings
 
-- Local binding: `let name: T = expr;` (immutable) or `let mut name: T = expr;` (mutable). The type annotation and the initializer are both mandatory. The initializer's type must be exactly T (literal fit per §8.6 applies). A struct-typed binding takes a struct literal (§4.6); an array-typed binding takes an array literal (§10).
+- Local binding: `let name: T = expr;` (immutable) or `let mut name: T = expr;` (mutable). The type annotation and the initializer are both mandatory. The initializer's type must be exactly T (literal fit per §8.6 applies). A struct-typed binding takes a struct literal (§4.6); a union-typed binding takes a union literal (§4.7); an array-typed binding takes an array literal (§10).
 - An immutable binding can never be assigned after initialization. Assignment (§7.2) is allowed only to `mut` locals, `mut` globals, and through pointers.
 - Scope: from the declaration to the end of the enclosing block.
 - No shadowing: inside one function all local names — parameters included — are unique. Redeclaration in any nested block is a compile error.
@@ -127,7 +141,7 @@ Apart from the struct types of §4.6: no usize/isize, no floats, no char, no str
 
 ### 6.3 Constant initializer (globals)
 
-An expression built only from: integer literals, `true`/`false`, unary `-` and `~`, parentheses, binary `+ - * / % << >> & | ^`, `as` casts, array literals of constant initializers, and struct literals (§4.6) whose every field value is a constant initializer. It is evaluated at compile time in unbounded integer arithmetic; each `as` applies the §8.7 rule; division or modulo by zero and a negative shift count are compile errors. The result must fit the declared global type; an array global requires exactly N constant elements of its element type; a struct global requires exactly its fields, in declaration order, each a constant of the field's type.
+An expression built only from: integer literals, `true`/`false`, unary `-` and `~`, parentheses, binary `+ - * / % << >> & | ^`, `as` casts, array literals of constant initializers, struct literals (§4.6) whose every field value is a constant initializer, and union literals (§4.7) whose single member value is a constant initializer. It is evaluated at compile time in unbounded integer arithmetic; each `as` applies the §8.7 rule; division or modulo by zero and a negative shift count are compile errors. The result must fit the declared global type; an array global requires exactly N constant elements of its element type; a struct global requires exactly its fields, in declaration order, each a constant of the field's type; a union global requires exactly one member, by name, a constant of the member's type.
 
 ### 6.4 Calls
 
@@ -151,7 +165,7 @@ The complete statement set: `let`, assignment, `if`, `while`, `return`, `break`,
 
 ### 7.2 Assignment
 
-`lvalue = expr;`. Lvalue forms: a variable name, `*p`, `a[i]`, `x.f`, and compositions with explicit parentheses (`**p`, `(*p)[i]`, `*a[i]`, `a[i][j]`, `(*p).f`, `a[i].f`, `x.f.g`, `x.f[i]`, `*x.f`; grammar §12.2, rule `lvalue`). A field target assigns exactly that field, never the whole struct (§4.6). The lvalue type must be exactly the expr type. Assignment is a statement, not an expression: it yields no value and cannot chain.
+`lvalue = expr;`. Lvalue forms: a variable name, `*p`, `a[i]`, `x.f`, and compositions with explicit parentheses (`**p`, `(*p)[i]`, `*a[i]`, `a[i][j]`, `(*p).f`, `a[i].f`, `x.f.g`, `x.f[i]`, `*x.f`; grammar §12.2, rule `lvalue`). A field target assigns exactly that field, never the whole composite (§4.6, §4.7). The lvalue type must be exactly the expr type. Assignment is a statement, not an expression: it yields no value and cannot chain.
 
 ### 7.3 while
 
@@ -190,7 +204,7 @@ See §6.2.
 - `== !=`: two operands of the same type — both integer, both bool, or both pointer with the same pointee type; result bool. On bool the raw bytes are compared (§4.2).
 - Unary `-`: signed integer only. Unary `~`: any integer, bitwise complement. Unary `!`: bool only, negation per §4.2. Unary `*`: pointer only, result is the pointee type. Unary `&`: lvalue only, result is `*T` for an operand of type T; applied to an array `a` it gives `*[N]T`.
 - `e[i]`: e is an array-typed expression; i is exactly u64 (an integer literal fits per §8.6); result is the element type. No bounds check (§8.5).
-- `x.f`: x is a struct-typed expression (§4.6); f names a field of that struct; result is the field's type. No implicit dereference: through a pointer write `(*p).f`; `p.f` on a pointer is a compile error.
+- `x.f`: x is a struct-typed (§4.6) or union-typed (§4.7) expression; f names a field of that struct or a member of that union; result is the field's or member's type. No implicit dereference: through a pointer write `(*p).f`; `p.f` on a pointer is a compile error.
 - `f(args)`: §6.4.
 - Mixing bool with integers in any operator, assignment, argument, return or condition is a compile error. There is no truthiness: test integers with an explicit comparison (`x != 0`).
 
@@ -261,7 +275,7 @@ The only context-driven typing rule. It applies to literal constants, never to t
 
 ## 10. Arrays
 
-- `[N]T` is plain contiguous storage (§4.4), created with an array literal: `let a: [N]T = [e0, e1];` — exactly N elements, each exactly T (literals fit per §8.6). Elements may be of any type, including struct types (§4.6); a struct element is written as a struct literal `{ field: expr, ... }`.
+- `[N]T` is plain contiguous storage (§4.4), created with an array literal: `let a: [N]T = [e0, e1];` — exactly N elements, each exactly T (literals fit per §8.6). Elements may be of any type, including struct types (§4.6) and union types (§4.7); a struct element is written as a struct literal `{ field: expr, ... }`, a union element as a union literal `{ member: expr }`.
 - An array literal is allowed only as the initializer of an array-typed binding.
 - Element access `a[i]` and element assignment: i is exactly u64, unchecked (§8.5).
 - Arrays are storage, not values: they cannot be assigned, passed as arguments, or returned. Pass a pointer instead: `&a` is `*[N]T`, `&a[i]` is `*T`; index through it as `(*pa)[i]`. There is no decay.
@@ -272,7 +286,7 @@ The only context-driven typing rule. It applies to literal constants, never to t
 Every line is a compiler guarantee; a program relying on anything else is rejected.
 
 1. No implicit conversions — only `as` converts, only where §8.7 allows; typed values never convert in assignments, arguments, returns, comparisons, operators or indices.
-2. No implicit initialization — every binding has a mandatory explicit initializer; globals are compile-time data; no zero-fill, no default values.
+2. No implicit initialization — every binding has a mandatory explicit initializer; globals are compile-time data; no zero-fill, no default values (composite padding and the unwritten bytes of a union initializer are written 0 as part of that initializer's defined effect — §4.6, §4.7).
 3. No implicit dereference or address-of — `*` and `&` are always written.
 4. No truthiness — conditions are bool, exactly.
 5. No implicit return — every function body is explicitly terminated (§6.2).
@@ -298,7 +312,7 @@ ascii_byte        = (* any byte 0x00..0x7F *) ;
 token             = keyword | primitive_type_name | identifier | integer_literal | symbol ;
 
 keyword           = "as" | "break" | "continue" | "else" | "false" | "fn" | "if"
-                  | "let" | "mut" | "return" | "struct" | "true" | "while" ;
+                  | "let" | "mut" | "return" | "struct" | "true" | "union" | "while" ;
 primitive_type_name
                   = "bool" | "i8" | "i16" | "i32" | "i64"
                   | "u8" | "u16" | "u32" | "u64" ;
@@ -325,7 +339,7 @@ symbol            = "(" | ")" | "{" | "}" | "[" | "]" | "," | ";" | ":"
 ```ebnf
 (* ---------- syntactic ---------- *)
 program           = { top_level_item } ;
-top_level_item    = function_definition | global_let | struct_decl ;
+top_level_item    = function_definition | global_let | struct_decl | union_decl ;
 
 function_definition
                   = "fn" identifier "(" [ parameter_list ] ")"
@@ -337,6 +351,8 @@ return_clause     = "->" type ;
 struct_decl       = "struct" identifier "{" field_list "}" ;
 field_list        = field { "," field } ;
 field             = identifier ":" type ;
+
+union_decl        = "union" identifier "{" field_list "}" ;
 
 global_let        = "let" [ "mut" ] identifier ":" type "=" const_initializer ";" ;
 const_initializer = const_expression | const_array | const_struct ;
@@ -400,9 +416,9 @@ named_type        = identifier ;
 
 - The grammar is LL: plain recursive descent works; each rule maps to one function; the §8.1 ladder is encoded by the expression rules.
 - Statement dispatch on one lookahead token: `let if while return break continue` start their statements; an identifier followed by `(` is a call statement; an identifier followed by anything else, or a leading `*` or `(` (as in `(*p)[i] = ...`), starts an assignment; anything else is an error.
-- `*`, `&`, `-` are prefix unary in expressions; `*` is also a type prefix; position decides (after `:`, `->` and `as` a type is expected). The same rule makes an identifier after `:`, `->` or `as` a named struct type (§4.6); a named type is the identifier's struct, checked by the checker.
-- The struct literal `{ ... }` is a primary and starts with `{`, which cannot start any other expression and never follows an expression inside one: the `{` of a block (`if`/`while` body) is never ambiguous with a literal, because a literal appears only where an expression starts. An empty struct literal parses (`{ }`) and is rejected by the checker with its field count, exactly like a wrong field count; an empty array literal `[]` is a grammar error, as in v0.1.
-- The grammar deliberately accepts some forms the checker rejects (calling a variable, casting to an array, bool or struct, indexing a non-array, wrong struct literal fields). The checker rules are §5–§10; the grammar is complete for lexing and parsing, the type system is specified in prose.
+- `*`, `&`, `-` are prefix unary in expressions; `*` is also a type prefix; position decides (after `:`, `->` and `as` a type is expected). The same rule makes an identifier after `:`, `->` or `as` a named struct or union type (§4.6, §4.7); a named type is the identifier's struct or union, checked by the checker.
+- The struct literal `{ ... }` is a primary and starts with `{`, which cannot start any other expression and never follows an expression inside one: the `{` of a block (`if`/`while` body) is never ambiguous with a literal, because a literal appears only where an expression starts. An empty struct literal parses (`{ }`) and is rejected by the checker with its field count, exactly like a wrong field count; a union-typed position reads the same literal form as a union literal and rejects every member count but one (§4.7). An empty array literal `[]` is a grammar error, as in v0.1.
+- The grammar deliberately accepts some forms the checker rejects (calling a variable, casting to an array, bool or struct, indexing a non-array, wrong struct or union literal members). The checker rules are §5–§10; the grammar is complete for lexing and parsing, the type system is specified in prose.
 
 ## 13. Out of scope for v0.1
 
@@ -410,7 +426,7 @@ Permanently excluded (PROJECT.md): FFI and C interop, inline or external assembl
 
 Deferred (may be proposed later, one construct at a time, each justified against priorities 1–3):
 
-- Types: usize/isize, floating point, char, strings and string literals, enum/union/named variants and type aliases, slices, function pointers, tuples.
+- Types: usize/isize, floating point, char, strings and string literals, enum/named variants and type aliases, slices, function pointers, tuples.
 - Conversions: casts to or from bool, any new implicit conversion.
 - Control flow: `else if`, `for` and `do-while` loops, goto and labels, `switch`/`match`, expression statements, bare blocks, labeled `break`/`continue`.
 - Operators: `&&` and `||` (short-circuit forms), compound assignment (`+=` and friends), `++`/`--`, operator overloading, user-defined operators.
@@ -418,6 +434,8 @@ Deferred (may be proposed later, one construct at a time, each justified against
 - Memory: volatile and atomic operations, memory-ordering control, alignment control, allocators, bounds checking modes.
 - Organization: modules, imports, namespaces, separate compilation units, headers.
 - Misc: `const` items (immutable globals cover constants), `sizeof`/`typeof`, generics, reflection, exceptions/panics/unwinding, defer/RAII, trailing commas, underscore separators, literal suffixes, octal literals, block comments, non-ASCII source, type inference, shadowing, deferred or uninitialized declarations, a null literal, `.len`, array assignment/passing/return, pointer arithmetic, pointer subtraction and ordering.
+
+Record of the §13 checks for the accepted additions (one construct per revision, each its own design task, each justified against priorities 1–3 in §14): v0.2 `struct` — addition A1 (docs/selfhosting.md §3), accepted as decision D1, specced by T21. v0.3 `union` — addition A2 (docs/selfhosting.md §3: untagged, size = largest member, alignment = max member alignment, no tag, no checking, the tag discipline beside the union), accepted as decision D2; the exact syntax was deferred to this design task by D7 and is fixed by §4.7; specced by T23. A3 `size_of` and A4 `builtin fn` remain future additions under this rule; no other deferred item is affected by this revision.
 
 ## 14. Rationale (priorities 1–3)
 
@@ -430,6 +448,7 @@ Every included construct, against P1 memory, P2 speed, P3 explicitness.
 | pointers | single raw `*T`, unchecked | P1 8 bytes, zero metadata; P2 no checks; P3 deref and address-of always explicit |
 | arrays | `[N]T`, no header, no decay | P1 exactly N·size(T); P2 direct indexing; P3 `&` required to make a pointer |
 | struct | one form, fixed natural layout, storage semantics | P1 offsets are compile-time constants, no tags or metadata; P2 field access is one base+offset load/store, no ABI change; P3 full explicit initializers, no implicit deref (`(*p).f`, no `->`), composites never copy implicitly |
+| union | one form, untagged, members overlap at offset 0, largest-member size | P1 variant payloads overlap instead of stacking, node records keep their designed sizes (selfhosting.md §3 A2); P2 member access is one offset-0 load/store, no tag check, no discrimination code; P3 no hidden behavior — the tag stays an explicit field beside the union, every byte of the initializer's effect is defined |
 | initialization | mandatory initializer, no zero-fill | P1 no init code; P2 no hidden startup work; P3 no implicit init |
 | mutability | immutable `let`, explicit `mut` | P3 mutability visible at declaration; zero runtime cost |
 | casts | one `as`, one modular rule | P3 single defined rule, no UB; P2 maps to mov/movsx/movzx |
@@ -444,15 +463,15 @@ Every included construct, against P1 memory, P2 speed, P3 explicitness.
 | indexing | u64 index, unchecked | P3 access width explicit; P2 native 64-bit addressing, no checks |
 | literals | fit-to-context constants (§8.6) | P3 typed values never convert; avoids cast noise; zero runtime cost |
 | comments | `//` only | minimal lexer surface |
-| identifiers | ASCII rule, 22 reserved words | predictable lexing; small regular set |
+| identifiers | ASCII rule, 23 reserved words | predictable lexing; small regular set |
 
 ## 15. Annotated example program
 
-Every v0.1 construct appears at least once, plus the one v0.2 addition (struct, §4.6). The program parses and type-checks under this document.
+Every v0.1 construct appears at least once, plus the one v0.2 addition (struct, §4.6) and the one v0.3 addition (union, §4.7). The program parses and type-checks under this document.
 
 ```pomeha
 // ============================================================
-// pomeha v0.2 - annotated example: every construct, one file.
+// pomeha v0.3 - annotated example: every construct, one file.
 // ============================================================
 
 // ---- globals: "let" at top level, constant initializer only ----
@@ -489,6 +508,16 @@ let mut CURSOR: Point = { x: 1, y: 2 };
 
 // Immutable struct with interior padding bytes (a@0, b@4, c@8).
 let PAD: Padded = { a: 7, b: 9, c: 11 };
+
+// ---- unions: untagged variant storage (v0.3 §4.7) ----
+
+// Declaration: comma-separated members, at least one, no trailing comma.
+// All members overlap at offset 0: largest member u64; alignment 8; size 8.
+union Cell { whole: u64, byte: u8, halves: [2]u32 }
+
+// Immutable global union: exactly one member named; the remaining bytes
+// of the union's storage are written 0 (bytes 1..7 here).
+let SEED: Cell = { byte: 7 };
 
 // ---- functions ----
 
@@ -611,13 +640,22 @@ fn main() -> i32 {
     o.next = &o;                        // self-reference through a pointer
     o.rows[0].v = o.in.v;               // field chain over an array field
 
+    // v0.3 union (§4.7): one-member initializer, raw member views, (*p).m.
+    let mut u: Cell = { byte: 7 };      // one member; bytes 1..7 are written 0
+    let uw: u64 = u.whole;              // same bytes, other member: 7
+    u.halves[0] = 9;                    // member store through a mut binding
+    let pu: *Cell = &u;                 // &u is *Cell
+    (*pu).whole = 0x100000009;          // store through an explicit deref
+    let sv: u32 = SEED.halves[0];       // cross-member read of an immutable global
+
     let mut ok: bool = true;
     while ok {                          // while over a bool binding
         ok = false;                     // runs exactly once
     }
 
     // Eager &, ! on bool; parentheses are mandatory around comparisons.
-    let flags_ok: bool = (n == 8) & (s == 5) & (c == -10) & !(g != 3);
+    let flags_ok: bool = (n == 8) & (s == 5) & (c == -10) & !(g != 3)
+                       & (uw == 7) & (sv == 7) & (u.whole == 0x100000009);
 
     if flags_ok {
         return 0;

@@ -20,3 +20,5 @@ T18 Consolidate selfhosting decisions for user review
 T19 Refresh README.md implementation status
 T20 Record D1-D8 outcomes in selfhosting.md
 T21 Addition A1 struct: syntax v0.2 and C implementation
+T22 Linux entry stub: emit exit_group
+T23 A2 union: syntax spec v0.3

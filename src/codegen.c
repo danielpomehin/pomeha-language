@@ -519,6 +519,14 @@ static void add_rsp(Codegen *g, u32 imm)
     else { e8(g, SEC_TEXT, 0x48); e8(g, SEC_TEXT, 0x81); e8(g, SEC_TEXT, 0xC4); e32(g, SEC_TEXT, imm); }
 }
 
+/* syscall (0F 05): the only form that crosses into the kernel, emitted
+   solely by the Linux entry stub for exit_group (backend.md §7.2) */
+static void syscall_instr(Codegen *g)
+{
+    e8(g, SEC_TEXT, 0x0F);
+    e8(g, SEC_TEXT, 0x05);
+}
+
 /* imul r, r/m (dst = dst * src) at operand width */
 static void imul_rr(Codegen *g, int dst, int src, u32 width)
 {
@@ -2350,13 +2358,31 @@ static int emit_globals(Codegen *g)
     return 0;
 }
 
-/* ---- entry stub (backend.md §6.2): _Start ignores RCX/RDX, calls main
-   per MS x64 with its shadow space, and returns the i32 result in RAX ---- */
+/* ---- entry stub (backend.md §6.2 / §7.2): label 0 = _Start; it calls
+   fn main() -> i32 with no arguments and then either returns the i32
+   result in RAX to the firmware (UEFI) or hands it to the exit_group
+   syscall (Linux); the Linux stub never returns ---- */
 
 static int emit_entry_stub(Codegen *g, u32 main_label)
 {
     const Target *t = g->tgt;
     u32 f = t->shadow_space_bytes;
+    if (f == 0) {
+        /* SysV descriptor (backend.md §5: shadow space is 0 only on
+           Linux): the kernel enters _Start with rsp 16-byte aligned and no
+           return address (the words at rsp are argc and friends, never
+           read), so rsp is already 16-byte aligned immediately before the
+           call. main returns its i32 result sign-extended in RAX;
+           exit_group takes the status in RDI (SysV argument register 1)
+           and the number 231 in RAX. The syscall ends the process, so no
+           ret is emitted and _Start never returns. */
+        def_label(g, 0, SEC_TEXT, TOFF(g));
+        call32(g, main_label);
+        mov_rr(g, RG_RDI, RG_RAX, 8);
+        mov_ri(g, RG_RAX, 231);              /* 231 = exit_group */
+        syscall_instr(g);
+        return 0;
+    }
     /* firmware calls _Start per MS x64: rsp is 8 mod 16 at entry (return
        address); pad so rsp is 16-byte aligned around the call */
     while ((8u + f) % 16u) f += 8u;
