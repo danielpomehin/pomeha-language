@@ -1,0 +1,4 @@
+src/sema.h | Stage 3 interface: Sema state, name tables, 32 MiB arena, sema_init and sticky sema_run.
+src/sema.c | Stage 3 checks: resolution, operator, assignment, call and const rules, unbounded const-eval, sticky errors.
+tests/test_sema.c | Host unit tests, own main: valid programs clean, error spans and messages, sticky stop.
+AI_CONTEXT/summaries/T10.txt | T10 summaries for INDEX.md upkeep.

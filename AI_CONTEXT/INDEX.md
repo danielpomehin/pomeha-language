@@ -14,6 +14,9 @@ src/lexer.h | 93 | TokenKind in ast.md 3.1 order, Token/Span/Slice with static a
 src/main.c | 341 | --dump-ast inspection command: reads one .pomeha file, prints readable indented AST dump with spans; nonzero exit on errors.
 src/parser.c | 1434 | Full v0.1 recursive-descent grammar with 8.1 precedence, arena bump lists, const-initializer restriction, sticky first-error reporting.
 src/parser.h | 205 | AST node layouts, Arena type, Parser state and parse entry per docs/ast.md; token and AST arena capacities defined.
+src/sema.c | 1930 | Stage 3 checks: resolution, operator, assignment, call and const rules, unbounded const-eval, sticky errors.
+src/sema.h | 80 | Stage 3 interface: Sema state, name tables, 32 MiB arena, sema_init and sticky sema_run.
 tests/test_lexer.c | 491 | Host unit tests with own main: every kind, munch boundaries, spans, comments, error positions and messages, sticky stop, 53-kind smoke stream.
 tests/test_parser.c | 1189 | Host unit tests, own main: every v0.1 construct, precedence, lvalues, spans, arena use, error positions and messages, sticky stop.
+tests/test_sema.c | 856 | Host unit tests, own main: valid programs clean, error spans and messages, sticky stop.
 tools/ai.py | 274 | Helper CLI: next prepares AI archives for the current step, done archives a finished cycle, index rebuilds INDEX.md, check runs git apply --check.

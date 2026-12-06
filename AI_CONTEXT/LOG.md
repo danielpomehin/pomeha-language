@@ -8,3 +8,4 @@ T6 AST node layout and memory model
 T7 Sync README.md with the locked v0.1 docs
 T8 Lexer implementation with unit tests
 T9 Parser with AST dump and unit tests
+T10 Semantic analysis stage with unit tests
