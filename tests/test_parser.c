@@ -301,6 +301,182 @@ static void test_types(void)
     ck(parse("let P: *bool = 0 as *bool;") == 0 && ty_ptr(decl(0)->u.let.ty) &&
        ty_prim(decl(0)->u.let.ty->u.inner, PR_BOOL),
        "types: pointer to bool in a global");
+
+    /* named (struct) types parse wherever a type is written (§4.6);
+       resolution is a checker rule (test_sema.c) */
+    ck(parse("fn f(p: Point) {}") == 0 && decl(0)->u.fn.params[0].ty->kind == TY_NAMED &&
+       decl(0)->u.fn.params[0].ty->u.name.len == 5 &&
+       memcmp(SRC + decl(0)->u.fn.params[0].ty->u.name.off, "Point", 5) == 0,
+       "types: named type keeps its slice");
+    ck(ty_ptr(type_of("*Point")) && type_of("*Point")->u.inner->kind == TY_NAMED,
+       "types: *Point is a pointer to a named type");
+    ck(ty_arr(type_of("[4]Point"), 4, 0) &&
+       type_of("[4]Point")->u.arr.elem->kind == TY_NAMED,
+       "types: [4]Point is an array of a named type");
+    ck(parse("struct S { p: *S, pair: [2]u8 }") == 0 && PR->ndecls == 1 &&
+       decl(0)->kind == DE_STRUCT && decl(0)->u.strct.nfields == 2 &&
+       decl(0)->u.strct.fields[0].ty->kind == TY_PTR &&
+       decl(0)->u.strct.fields[0].ty->u.inner->kind == TY_NAMED &&
+       decl(0)->u.strct.fields[1].ty->kind == TY_ARRAY,
+       "types: struct fields take pointer, array and named types");
+}
+
+/* ---- struct declarations and literals (docs/syntax.md v0.2 §4.6, §12.2) ---- */
+
+static int e_struct(const Expr *e, u32 n)
+{
+    return e && e->kind == EX_STRUCT_LIT && e->u.slit.ninits == n;
+}
+
+static int e_field(const Expr *e)
+{
+    return e && e->kind == EX_FIELD;
+}
+
+static int fld_named(const Expr *e, const char *s)
+{
+    return e_field(e) && e->u.fld.name.len == strlen(s) &&
+           memcmp(SRC + e->u.fld.name.off, s, strlen(s)) == 0;
+}
+
+static void test_structs(void)
+{
+    const Decl *d;
+    const Stmt *s;
+    const Expr *e;
+
+    /* struct declarations */
+    ck(parse("struct Point { x: u32, y: u32 }") == 0 && PR->ndecls == 1,
+       "struct decl: one item");
+    d = decl(0);
+    ck(d->kind == DE_STRUCT && d->mut == 0 && d->u.strct.nfields == 2,
+       "struct decl: DE_STRUCT kind, two fields");
+    ck(d->u.strct.name.len == 5 && memcmp(SRC + d->u.strct.name.off, "Point", 5) == 0,
+       "struct decl: name slice");
+    ck(d->u.strct.fields[0].name.len == 1 &&
+       d->u.strct.fields[0].ty->kind == TY_PRIM &&
+       d->u.strct.fields[0].ty->prim == PR_U32 &&
+       d->u.strct.fields[1].name.len == 1 &&
+       d->u.strct.fields[1].ty->prim == PR_U32,
+       "struct decl: field names and types in order");
+    ck(d->span.line == 1 && d->span.col == 1,
+       "struct decl: span is the struct token");
+
+    ck(parse("struct One { a: u8 }") == 0 && decl(0)->u.strct.nfields == 1,
+       "struct decl: single field");
+    ck(parse("fn f() {} struct S { a: u8 } let G: u8 = 0;") == 0 &&
+       PR->ndecls == 3 && decl(0)->kind == DE_FN && decl(1)->kind == DE_STRUCT &&
+       decl(2)->kind == DE_LET,
+       "struct decl: mixed items keep source order");
+    ck(parse("struct S { a: u8 }\nstruct T { b: S }") == 0 && PR->ndecls == 2 &&
+       decl(1)->u.strct.fields[0].ty->kind == TY_NAMED,
+       "struct decl: a field may name another struct");
+    ck(parse("struct S { p: *S }") == 0 && PR->ndecls == 1,
+       "struct decl: self-reference through a pointer parses");
+
+    /* struct literals */
+    e = NULL;
+    {
+        static char buf[256];
+        sprintf(buf, "fn f() { let p: Point = { x: 1, y: 2 }; }");
+        ck(parse(buf) == 0, "struct lit: initializer parses");
+        s = stmt(body_of(decl(0)), 0);
+        ck(s->kind == ST_LET && e_struct(s->u.let.init, 2),
+           "struct lit: EX_STRUCT_LIT with two entries");
+        ck(s->u.let.init->u.slit.inits[0].name.len == 1 &&
+           memcmp(SRC + s->u.let.init->u.slit.inits[0].name.off, "x", 1) == 0 &&
+           e_int(s->u.let.init->u.slit.inits[0].val, 1, 0) &&
+           s->u.let.init->u.slit.inits[1].name.len == 1 &&
+           memcmp(SRC + s->u.let.init->u.slit.inits[1].name.off, "y", 1) == 0 &&
+           e_int(s->u.let.init->u.slit.inits[1].val, 2, 0),
+           "struct lit: entry selectors and values");
+        ck(s->u.let.init->span.col == 25,
+           "struct lit: span is the '{' token");
+    }
+    ck(parse("fn f() { let p: Point = { x: { y: { z: 1 } } }; }") == 0 &&
+       e_struct(stmt(body_of(decl(0)), 0)->u.let.init, 1),
+       "struct lit: nested struct literals parse");
+    ck(parse("fn f() { let a: [2]Point = [{ x: 1, y: 2 }, { x: 3, y: 4 }]; }") == 0 &&
+       e_arr(stmt(body_of(decl(0)), 0)->u.let.init, 2),
+       "struct lit: array literal of struct literals");
+    ck(parse("fn f() { let p: Point = { }; }") == 0 &&
+       stmt(body_of(decl(0)), 0)->u.let.init->u.slit.ninits == 0 &&
+       stmt(body_of(decl(0)), 0)->u.let.init->u.slit.inits == NULL,
+       "struct lit: empty literal parses, 0 entries (checker rejects)");
+    ck(parse("let P: Point = { x: 1, y: 2 };") == 0 &&
+       e_struct(decl(0)->u.let.init, 2),
+       "struct lit: global constant initializer parses");
+
+    /* field access */
+    e = expr_of("p.x");
+    ck(fld_named(e, "x") && e_ident(e->u.fld.base, "p"),
+       "field: x.f with an identifier base");
+    e = expr_of("a.b.c.d");
+    ck(fld_named(e, "d") && fld_named(e->u.fld.base, "c") &&
+       fld_named(e->u.fld.base->u.fld.base, "b") &&
+       e_ident(e->u.fld.base->u.fld.base->u.fld.base, "a"),
+       "field: chains nest left-associative");
+    e = expr_of("(*p).x");
+    ck(fld_named(e, "x") && e_un(e->u.fld.base, U_DEREF) &&
+       e_ident(e->u.fld.base->u.un.operand, "p"),
+       "field: (*p).x keeps the explicit dereference");
+    e = expr_of("a[i].x");
+    ck(fld_named(e, "x") && e_index(e->u.fld.base) &&
+       e_ident(e->u.fld.base->u.idx.base, "a"),
+       "field: index then field");
+    e = expr_of("s.rows[i].v");
+    ck(fld_named(e, "v") && e_index(e->u.fld.base) &&
+       fld_named(e->u.fld.base->u.idx.base, "rows"),
+       "field: field, index, field interleave");
+    e = expr_of("p.x.y[i]");
+    ck(e_index(e) && fld_named(e->u.idx.base, "y"),
+       "field: index over a field chain");
+    ck(esp(expr_of("p.x"), 1, 24), "field: span is the base's span");
+
+    /* field access as assignment target */
+    e = stmt_of("p.x = 1;")->u.assign.target;
+    ck(fld_named(e, "x") && e_ident(e->u.fld.base, "p"), "lvalue: p.x");
+    e = stmt_of("(*p).x = 1;")->u.assign.target;
+    ck(fld_named(e, "x") && e_un(e->u.fld.base, U_DEREF), "lvalue: (*p).x");
+    e = stmt_of("a[i].x = 1;")->u.assign.target;
+    ck(fld_named(e, "x") && e_index(e->u.fld.base), "lvalue: a[i].x");
+    e = stmt_of("s.f[0] = 1;")->u.assign.target;
+    ck(e_index(e) && fld_named(e->u.idx.base, "f"), "lvalue: s.f[0]");
+    e = stmt_of("*s.p = 1;")->u.assign.target;
+    ck(e_un(e, U_DEREF) && fld_named(e->u.un.operand, "p"),
+       "lvalue: *s.p derefs the field");
+
+    /* errors: positions and messages */
+    err_at("struct", NULL, "expected identifier after 'struct', found end of file",
+           "struct error: bare struct");
+    err_at("struct S", NULL, "expected '{', found end of file",
+           "struct error: missing body");
+    err_at("struct S { }", "}", "expected field name, found '}'",
+           "struct error: empty field list");
+    err_at("struct S { x }", "}", "expected ':', found '}'",
+           "struct error: field without type");
+    err_at("struct S { x: }", "}", "expected type, found '}'",
+           "struct error: field without a type name");
+    err_at("struct S { x: u8, }", "}", "expected field name, found '}'",
+           "struct error: trailing comma");
+    err_at("fn f() { struct S { x: u8 } }", "struct S",
+           "expected statement, found 'struct'",
+           "struct error: declaration inside a function");
+    err_at("fn f() { p. = 1; }", "= 1;",
+           "expected field name, found '='",
+           "struct error: field access without a selector");
+    err_at("fn f() { p.x. = 1; }", "= 1;",
+           "expected field name, found '='",
+           "struct error: chained selector missing");
+    err_at("fn f() { let x: u8 = { a: 1, }; }", "};",
+           "expected field name, found '}'",
+           "struct error: literal trailing comma");
+    err_at("fn f() { let x: u8 = { a: }; }", "}",
+           "expected expression, found '}'",
+           "struct error: entry without a value");
+    err_at("fn f() { let x: u8 = { a: 1 } return; }", "return",
+           "expected ';', found 'return'",
+           "struct error: literal without semicolon");
 }
 
 /* ---- statements ---- */
@@ -755,14 +931,14 @@ static void test_errors(void)
            "error: return clause without type");
     err_at("let", NULL, "expected identifier, found end of file",
            "error: bare let");
-    err_at("}", "}", "expected 'fn' or 'let', found '}'",
+    err_at("}", "}", "expected 'fn', 'let' or 'struct', found '}'",
            "error: stray brace at top level");
-    err_at("fn f() {} x", "x", "expected 'fn' or 'let', found identifier",
+    err_at("fn f() {} x", "x", "expected 'fn', 'let' or 'struct', found identifier",
            "error: identifier at top level");
 
     /* types */
-    err_at("fn f(a: i33) {}", "i33", "expected type, found identifier",
-           "error: unknown type name");
+    err_at("fn f(a: 5) {}", "5", "expected type, found integer literal",
+           "error: literal is not a type");
     err_at("fn f(a: [x]u8) {}", "x]",
            "expected integer literal as array length, found identifier",
            "error: array length must be a literal");
@@ -1174,6 +1350,7 @@ int main(void)
 {
     test_decls();
     test_types();
+    test_structs();
     test_statements();
     test_lvalues();
     test_expressions_primary();

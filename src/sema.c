@@ -1,8 +1,9 @@
 /* sema.c — pomeha stage 3: semantic checks over the T9 AST. The rule set
-   is docs/syntax.md v0.1 §2–§11 (the checker rules the grammar leaves
-   open, §12.3); the AST layouts and the memory model are docs/ast.md.
-   Checks only, never rewrites: everything the walk computes lives in
-   Sema's own structures, never as AST fields.
+   is docs/syntax.md v0.2 §2–§11 plus the struct rules of §4.6 (addition A1,
+   task T21: layout facts, storage-only composites, full explicit
+   initializers, field access); the AST layouts and the memory model are
+   docs/ast.md. Checks only, never rewrites: everything the walk computes
+   lives in Sema's own structures, never as AST fields.
 
    Reporting: the same sticky first-error model as the lexer and parser
    (parser.h): once err is 1, later sema_run calls return 1 without side
@@ -99,7 +100,7 @@ static const char *prim_name(u8 prim)
     return names[prim];
 }
 
-static void buf_type(Buf *bf, const Type *t)
+static void buf_type(Buf *bf, const Type *t, const u8 *src)
 {
     if (t == NULL) {
         buf_str(bf, "void");
@@ -111,13 +112,16 @@ static void buf_type(Buf *bf, const Type *t)
         break;
     case TY_PTR:
         buf_chr(bf, '*');
-        buf_type(bf, t->u.inner);
+        buf_type(bf, t->u.inner, src);
         break;
     case TY_ARRAY:
         buf_chr(bf, '[');
         buf_u64(bf, t->u.arr.len);
         buf_chr(bf, ']');
-        buf_type(bf, t->u.arr.elem);
+        buf_type(bf, t->u.arr.elem, src);
+        break;
+    case TY_NAMED:
+        buf_name(bf, src, t->u.name);
         break;
     default:
         buf_str(bf, "?");
@@ -146,9 +150,9 @@ static void fail_expected(Sema *sm, Span sp, const Type *want,
     Buf bf;
     buf_init(sm, &bf);
     buf_str(&bf, "expected ");
-    buf_type(&bf, want);
+    buf_type(&bf, want, sm->src);
     buf_str(&bf, ", found ");
-    buf_type(&bf, found);
+    buf_type(&bf, found, sm->src);
     fail(sm, sp);
     if (sm->err_msg == NULL)
         sm->err_msg = sm->err_buf;
@@ -163,7 +167,7 @@ static void fail_expected_str(Sema *sm, Span sp, const Type *want,
     Buf bf;
     buf_init(sm, &bf);
     buf_str(&bf, "expected ");
-    buf_type(&bf, want);
+    buf_type(&bf, want, sm->src);
     buf_str(&bf, ", found ");
     buf_str(&bf, found);
     fail(sm, sp);
@@ -208,7 +212,7 @@ static void fail_fit(Sema *sm, Span sp, const Type *t, int literal)
     Buf bf;
     buf_init(sm, &bf);
     buf_str(&bf, literal ? "literal does not fit " : "constant does not fit ");
-    buf_type(&bf, t);
+    buf_type(&bf, t, sm->src);
     fail(sm, sp);
     if (sm->err_msg == NULL)
         sm->err_msg = sm->err_buf;
@@ -222,8 +226,11 @@ static const Type T_BOOL = { TY_PRIM, PR_BOOL, 0, 0, { 0 } };
 static const Type T_I64  = { TY_PRIM, PR_I64,  0, 0, { 0 } };
 static const Type T_U64  = { TY_PRIM, PR_U64,  0, 0, { 0 } };
 
-/* Which construct a checked type belongs to (its span source). */
-enum { CTX_LET, CTX_PARAM, CTX_RET, CTX_CAST };
+/* Which construct a checked type belongs to (its span source). CTX_PTR
+   marks the target of a pointer: a named type there must exist, but its
+   layout is not computed — a self-reference through a pointer is not a
+   value cycle (syntax.md §4.6). */
+enum { CTX_LET, CTX_PARAM, CTX_RET, CTX_CAST, CTX_PTR };
 
 static int check_type(Sema *sm, const Type *t, Span sp, int ctx);
 
@@ -244,10 +251,26 @@ static u8 prim_width(const Type *t)   /* bytes */
     return w[t->prim];
 }
 
+/* Forward declarations: type_eq compares named types, which resolves
+   through the struct table of the name-resolution section. */
+static int slice_eq(const u8 *src, Slice a, Slice b);
+static SemaStruct *struct_lookup(Sema *sm, Slice name);
+
+/* Is t a struct type? Returns its layout row, or NULL for every other
+   type (syntax.md §4.6). */
+static const SemaStruct *as_struct(Sema *sm, const Type *t)
+{
+    if (t == NULL || t->kind != TY_NAMED)
+        return NULL;
+    return struct_lookup(sm, t->u.name);
+}
+
 /* Structural equality (syntax.md: "the same type", "the same pointee
    type"). Array lengths compare exactly; int_of types are rejected
-   before any comparison, so both sides are well-formed here. */
-static int type_eq(const Type *a, const Type *b)
+   before any comparison, so both sides are well-formed here. Named
+   (struct) types are identical exactly when they resolve to the same
+   struct row — the flat namespace makes the name the identity. */
+static int type_eq(Sema *sm, const Type *a, const Type *b)
 {
     if (a == b)
         return 1;
@@ -257,10 +280,17 @@ static int type_eq(const Type *a, const Type *b)
     case TY_PRIM:
         return a->prim == b->prim;
     case TY_PTR:
-        return type_eq(a->u.inner, b->u.inner);
+        return type_eq(sm, a->u.inner, b->u.inner);
     case TY_ARRAY:
         return a->u.arr.len == b->u.arr.len &&
-               type_eq(a->u.arr.elem, b->u.arr.elem);
+               type_eq(sm, a->u.arr.elem, b->u.arr.elem);
+    case TY_NAMED: {
+        const SemaStruct *sa = struct_lookup(sm, a->u.name);
+        const SemaStruct *sb = struct_lookup(sm, b->u.name);
+        if (sa != NULL && sb != NULL)
+            return sa == sb;
+        return slice_eq(sm->src, a->u.name, b->u.name);
+    }
     default:
         return 0;
     }
@@ -1034,14 +1064,14 @@ static const Type *apply_const(Sema *sm, const Expr *e, CVal cv,
     Span sp = e->span;
     int literal = e->kind == EX_INT_LIT;
     if (cv.is_bool) {
-        if (want != NULL && !type_eq(want, &T_BOOL)) {
+        if (want != NULL && !type_eq(sm, want, &T_BOOL)) {
             fail_expected(sm, sp, want, &T_BOOL);
             return NULL;
         }
         return want != NULL ? want : &T_BOOL;
     }
     if (cv.ty != NULL) {
-        if (want != NULL && !type_eq(cv.ty, want)) {
+        if (want != NULL && !type_eq(sm, cv.ty, want)) {
             fail_expected(sm, sp, want, cv.ty);
             return NULL;
         }
@@ -1154,7 +1184,11 @@ static SemaTop *top_lookup(Sema *sm, Slice name)
 
 static Slice decl_name(const Decl *d)
 {
-    return d->kind == DE_FN ? d->u.fn.name : d->u.let.name;
+    if (d->kind == DE_FN)
+        return d->u.fn.name;
+    if (d->kind == DE_STRUCT)
+        return d->u.strct.name;
+    return d->u.let.name;
 }
 
 /* Append one local binding; the visible table grows in the arena, and
@@ -1183,14 +1217,193 @@ static int loc_declare(Sema *sm, Slice name, const Type *ty, u8 mut, Span sp)
     return 1;
 }
 
+/* ---------------- struct resolution and layout (syntax.md §4.6) ---------------- */
+
+/* The struct row of a name, or NULL when the name is no struct type. Rows
+   are created on first use out of pass 1's top-level table; their number
+   is bounded by the stbl capacity allocated in sema_run. */
+static SemaStruct *struct_lookup(Sema *sm, Slice name)
+{
+    u32 i;
+    for (i = 0; i < sm->nstbl; i++)
+        if (slice_eq(sm->src, sm->stbl[i].name, name))
+            return &sm->stbl[i];
+    for (i = 0; i < sm->ntop; i++) {
+        if (sm->top[i].decl->kind == DE_STRUCT &&
+            slice_eq(sm->src, sm->top[i].name, name)) {
+            SemaStruct *st = &sm->stbl[sm->nstbl++];
+            st->name = sm->top[i].name;
+            st->decl = sm->top[i].decl;
+            st->size = 0;
+            st->align = 1;
+            st->state = 0;
+            return st;
+        }
+    }
+    return NULL;
+}
+
+/* Size and alignment of a well-formed type (syntax.md §4.1–§4.6):
+   primitives by width, pointers 8, arrays N*element with the element's
+   alignment, named types by their computed facts. A 0 result means the
+   size does not fit u32; the caller reports it. Named types must have
+   completed layout (state 2); callers run check_type first. */
+static void type_size_align(Sema *sm, const Type *t, u32 *size, u32 *align)
+{
+    switch (t->kind) {
+    case TY_PRIM: {
+        static const u8 w[9] = { 1, 1, 2, 4, 8, 1, 2, 4, 8 };
+        *size = *align = w[t->prim];
+        return;
+    }
+    case TY_PTR:
+        *size = *align = 8;
+        return;
+    case TY_ARRAY: {
+        u32 es, ea;
+        type_size_align(sm, t->u.arr.elem, &es, &ea);
+        if (es == 0 || t->u.arr.len > (u64)(0xFFFFFFFFull / es)) {
+            *size = *align = 0;
+            return;
+        }
+        *size = (u32)(t->u.arr.len * es);
+        *align = ea;
+        return;
+    }
+    case TY_NAMED: {
+        SemaStruct *st = struct_lookup(sm, t->u.name);
+        if (st != NULL && st->state == 2) {
+            *size = st->size;
+            *align = st->align;
+        } else {
+            *size = *align = 0;
+        }
+        return;
+    }
+    default:
+        *size = *align = 0;
+        return;
+    }
+}
+
+/* Compute the layout facts of one struct (syntax.md §4.6): fields in
+   declaration order, each at its natural alignment (1/2/4/8 by primitive
+   width, 8 for pointers and composites); struct alignment is the max
+   field alignment; the size is rounded up to it. Checks every field type,
+   rejects duplicate field names, and rejects recursive layouts through the
+   state machine (state 1 = computing). */
+static int struct_layout(Sema *sm, SemaStruct *st, Span sp)
+{
+    const Decl *d = st->decl;
+    u32 off = 0;
+    u32 align = 1;
+    u32 i;
+
+    if (st->state == 2)
+        return 1;
+    if (st->state == 1) {
+        fail_named(sm, sp, "recursive struct '", st->name, "'");
+        return 0;
+    }
+    st->state = 1;
+    for (i = 0; i < d->u.strct.nfields; i++) {
+        const Field *f = &d->u.strct.fields[i];
+        u32 fs, fa;
+        u32 j;
+        for (j = 0; j < i; j++) {
+            if (slice_eq(sm->src, f->name, d->u.strct.fields[j].name)) {
+                fail_named(sm, sp, "duplicate name '", f->name, "'");
+                return 0;
+            }
+        }
+        if (!check_type(sm, f->ty, sp, CTX_LET))
+            return 0;
+        type_size_align(sm, f->ty, &fs, &fa);
+        if (fs == 0 || fa == 0) {
+            fail_static(sm, sp, "struct type too large");
+            return 0;
+        }
+        if (fa > align)
+            align = fa;
+        {
+            u32 start = off;
+            if (start % fa != 0) {
+                u32 gap = fa - (start % fa);
+                if (start > 0xFFFFFFFFu - gap) {
+                    fail_static(sm, sp, "struct type too large");
+                    return 0;
+                }
+                start += gap;
+            }
+            if (start > 0xFFFFFFFFu - fs) {
+                fail_static(sm, sp, "struct type too large");
+                return 0;
+            }
+            off = start + fs;
+        }
+    }
+    {
+        u32 size = off;
+        if (size % align != 0) {
+            u32 gap = align - (size % align);
+            if (size > 0xFFFFFFFFu - gap) {
+                fail_static(sm, sp, "struct type too large");
+                return 0;
+            }
+            size += gap;
+        }
+        st->size = size;
+    }
+    st->align = align;
+    st->state = 2;
+    return 1;
+}
+
+/* Count and field-name checks shared by local and global struct literal
+   initializers (syntax.md §4.6: a full explicit field list in declaration
+   order — no zero-fill, no partial init). Returns 0 on the first error. */
+static int struct_lit_names(Sema *sm, const SemaStruct *st, const Expr *lit)
+{
+    const Decl *d = st->decl;
+    u32 i;
+    if (sm->err)
+        return 0;
+    if (lit->u.slit.ninits != d->u.strct.nfields) {
+        fail_2u(sm, lit->span, "struct literal has ", lit->u.slit.ninits,
+                " fields, expected ", d->u.strct.nfields);
+        return 0;
+    }
+    for (i = 0; i < lit->u.slit.ninits; i++) {
+        const FieldInit *fi = &lit->u.slit.inits[i];
+        const Field *f = &d->u.strct.fields[i];
+        if (!slice_eq(sm->src, fi->name, f->name)) {
+            u32 j;
+            int known = 0;
+            for (j = 0; j < d->u.strct.nfields; j++)
+                if (slice_eq(sm->src, fi->name, d->u.strct.fields[j].name))
+                    known = 1;
+            if (known)
+                fail_static(sm, fi->val->span,
+                            "struct literal fields must be in declaration order");
+            else
+                fail_named(sm, fi->val->span, "unknown field '",
+                           fi->name, "'");
+            return 0;
+        }
+    }
+    return 1;
+}
+
 /* ---------------- type tree checks (syntax.md §4.4) ---------------- */
 
 
 /* N >= 1 and a length that fits u64 are checker rules (docs/ast.md §4);
    each error reports the span of the construct containing the type
-   (docs/ast.md §4). Parameter and result types cannot be arrays
-   themselves: arrays cannot be passed or returned (syntax.md §10);
-   pointers to arrays are fine. */
+   (docs/ast.md §4). Parameter and result types cannot be arrays or
+   structs themselves: composites are storage, not values, and cannot be
+   passed or returned (syntax.md §4.6, §10); pointers to them are fine.
+   Array elements inherit the value-ness of the array, so a struct element
+   of a value array computes its layout; under a pointer nothing does. */
 static int check_type(Sema *sm, const Type *t, Span sp, int ctx)
 {
     if (sm->err)
@@ -1199,7 +1412,29 @@ static int check_type(Sema *sm, const Type *t, Span sp, int ctx)
     case TY_PRIM:
         return 1;
     case TY_PTR:
-        return check_type(sm, t->u.inner, sp, CTX_LET);
+        return check_type(sm, t->u.inner, sp, CTX_PTR);
+    case TY_NAMED: {
+        SemaStruct *st = struct_lookup(sm, t->u.name);
+        if (st == NULL) {
+            SemaTop *tt = top_lookup(sm, t->u.name);
+            if (tt == NULL)
+                fail_named(sm, sp, "unknown type '", t->u.name, "'");
+            else
+                fail_named(sm, sp, "'", t->u.name, "' is not a struct type");
+            return 0;
+        }
+        if (ctx == CTX_PARAM) {
+            fail_static(sm, sp, "struct type not allowed for a parameter");
+            return 0;
+        }
+        if (ctx == CTX_RET) {
+            fail_static(sm, sp, "struct type not allowed for a return type");
+            return 0;
+        }
+        if (ctx == CTX_PTR)
+            return 1;   /* existence only: no layout through a pointer */
+        return struct_layout(sm, st, sp);
+    }
     case TY_ARRAY:
         if (ctx == CTX_PARAM) {
             fail_static(sm, sp, "array type not allowed for a parameter");
@@ -1235,6 +1470,8 @@ static int lvalue_form(const Expr *e)
         return e->op == U_DEREF && lvalue_form(e->u.un.operand);
     case EX_INDEX:
         return lvalue_form(e->u.idx.base);
+    case EX_FIELD:
+        return lvalue_form(e->u.fld.base);
     default:
         return 0;
     }
@@ -1275,7 +1512,58 @@ static const Type *type_expr(Sema *sm, const Expr *e, const Type *want)
                        "' is a function, not a value");
             return NULL;
         }
+        if (t->decl->kind == DE_STRUCT) {
+            fail_named(sm, sp, "'", e->u.name,
+                       "' is a struct, not a value");
+            return NULL;
+        }
         return t->decl->u.let.ty;
+    }
+    case EX_FIELD: {
+        const Type *bt = type_expr(sm, e->u.fld.base, NULL);
+        const SemaStruct *st;
+        const Decl *d;
+        u32 i;
+        if (bt == NULL)
+            return NULL;
+        st = as_struct(sm, bt);
+        if (st == NULL) {
+            /* pointers are not implicitly dereferenced (syntax.md §4.6,
+               §9): write (*p).f */
+            fail_static(sm, sp, "field access requires a struct");
+            return NULL;
+        }
+        d = st->decl;
+        for (i = 0; i < d->u.strct.nfields; i++)
+            if (slice_eq(sm->src, d->u.strct.fields[i].name, e->u.fld.name))
+                return d->u.strct.fields[i].ty;
+        fail_named(sm, sp, "unknown field '", e->u.fld.name, "'");
+        return NULL;
+    }
+    case EX_STRUCT_LIT: {
+        const SemaStruct *st;
+        const Decl *d;
+        u32 i;
+        if (want == NULL || (st = as_struct(sm, want)) == NULL) {
+            fail_static(sm, sp,
+                        "struct literal is only allowed as an initializer");
+            return NULL;
+        }
+        d = st->decl;
+        if (!struct_lit_names(sm, st, e))
+            return NULL;
+        for (i = 0; i < e->u.slit.ninits; i++) {
+            const FieldInit *fi = &e->u.slit.inits[i];
+            const Field *f = &d->u.strct.fields[i];
+            const Type *vt = type_expr(sm, fi->val, f->ty);
+            if (vt == NULL)
+                return NULL;
+            if (!type_eq(sm, vt, f->ty)) {
+                fail_expected(sm, fi->val->span, f->ty, vt);
+                return NULL;
+            }
+        }
+        return want;
     }
     case EX_ARRAY_LIT: {
         u32 i;
@@ -1294,7 +1582,7 @@ static const Type *type_expr(Sema *sm, const Expr *e, const Type *want)
                                        want->u.arr.elem);
             if (et == NULL)
                 return NULL;
-            if (!type_eq(et, want->u.arr.elem)) {
+            if (!type_eq(sm, et, want->u.arr.elem)) {
                 fail_expected(sm, e->u.arr.elems[i].span,
                               want->u.arr.elem, et);
                 return NULL;
@@ -1314,7 +1602,7 @@ static const Type *type_expr(Sema *sm, const Expr *e, const Type *want)
         it = type_expr(sm, e->u.idx.index, &T_U64);
         if (it == NULL)
             return NULL;
-        if (!type_eq(it, &T_U64)) {
+        if (!type_eq(sm, it, &T_U64)) {
             fail_expected(sm, e->u.idx.index->span, &T_U64, it);
             return NULL;
         }
@@ -1345,6 +1633,11 @@ static const Type *type_expr(Sema *sm, const Expr *e, const Type *want)
                        "' is not a function");
             return NULL;
         }
+        if (t->decl->kind == DE_STRUCT) {
+            fail_named(sm, callee->span, "'", callee->u.name,
+                       "' is not a function");
+            return NULL;
+        }
         fn = t->decl;
         if (fn->u.fn.ret == NULL) {
             fail_static(sm, sp, "void function used in an expression");
@@ -1360,7 +1653,12 @@ static const Type *type_expr(Sema *sm, const Expr *e, const Type *want)
             const Type *at = type_expr(sm, &e->u.call.args[i], pt);
             if (at == NULL)
                 return NULL;
-            if (!type_eq(at, pt)) {
+            if (as_struct(sm, at)) {
+                fail_static(sm, e->u.call.args[i].span,
+                            "structs cannot be passed as arguments");
+                return NULL;
+            }
+            if (!type_eq(sm, at, pt)) {
                 fail_expected(sm, e->u.call.args[i].span, pt, at);
                 return NULL;
             }
@@ -1393,7 +1691,7 @@ static const Type *type_expr(Sema *sm, const Expr *e, const Type *want)
             t = type_expr(sm, e->u.un.operand, NULL);
             if (t == NULL)
                 return NULL;
-            if (!type_eq(t, &T_BOOL)) {
+            if (!type_eq(sm, t, &T_BOOL)) {
                 fail_op(sm, sp, "unary", "!", " requires bool");
                 return NULL;
             }
@@ -1431,11 +1729,11 @@ static const Type *type_expr(Sema *sm, const Expr *e, const Type *want)
         ot = type_expr(sm, e->u.cast.operand, NULL);
         if (ot == NULL)
             return NULL;
-        if (type_eq(ot, &T_BOOL)) {
+        if (type_eq(sm, ot, &T_BOOL)) {
             fail_static(sm, sp, "cannot cast a bool");
             return NULL;
         }
-        if (ot->kind == TY_ARRAY) {
+        if (ot->kind == TY_ARRAY || ot->kind == TY_NAMED) {
             fail_static(sm, sp, "cast operand must be an integer or pointer");
             return NULL;
         }
@@ -1480,7 +1778,7 @@ static const Type *type_expr(Sema *sm, const Expr *e, const Type *want)
                         " requires integer operands");
                 return NULL;
             }
-            if (!type_eq(lt, rt)) {
+            if (!type_eq(sm, lt, rt)) {
                 fail_op(sm, sp, "operator", binop_name(e->op),
                         " requires two operands of the same type");
                 return NULL;
@@ -1494,7 +1792,7 @@ static const Type *type_expr(Sema *sm, const Expr *e, const Type *want)
                         " requires integer operands");
                 return NULL;
             }
-            if (!type_eq(lt, rt)) {
+            if (!type_eq(sm, lt, rt)) {
                 fail_op(sm, sp, "operator", binop_name(e->op),
                         " requires two operands of the same type");
                 return NULL;
@@ -1504,7 +1802,7 @@ static const Type *type_expr(Sema *sm, const Expr *e, const Type *want)
         /* == !=: both integer, both bool, or both pointer with the same
            pointee type — in every case the same type on both sides */
         if (e->op <= B_NE) {
-            if (!type_eq(lt, rt)) {
+            if (!type_eq(sm, lt, rt)) {
                 fail_op(sm, sp, "operator", binop_name(e->op),
                         " requires two operands of the same type");
                 return NULL;
@@ -1512,13 +1810,13 @@ static const Type *type_expr(Sema *sm, const Expr *e, const Type *want)
             return &T_BOOL;
         }
         /* & ^ |: same type, integer or bool */
-        if ((!is_int_prim(lt) && !type_eq(lt, &T_BOOL)) ||
-            (!is_int_prim(rt) && !type_eq(rt, &T_BOOL))) {
+        if ((!is_int_prim(lt) && !type_eq(sm, lt, &T_BOOL)) ||
+            (!is_int_prim(rt) && !type_eq(sm, rt, &T_BOOL))) {
             fail_op(sm, sp, "operator", binop_name(e->op),
                     " requires integer or bool operands");
             return NULL;
         }
-        if (!type_eq(lt, rt)) {
+        if (!type_eq(sm, lt, rt)) {
             fail_op(sm, sp, "operator", binop_name(e->op),
                     " requires two operands of the same type");
             return NULL;
@@ -1547,10 +1845,21 @@ static void walk_stmt(Sema *sm, const Stmt *st)
         }
         if (!check_type(sm, st->u.let.ty, sp, CTX_LET))
             return;
+        /* composites are storage, not values (syntax.md §4.6, §10): an
+           array binding takes an array literal, a struct binding a full
+           struct literal — never a value read of another composite */
+        if ((st->u.let.ty->kind == TY_ARRAY &&
+             st->u.let.init->kind != EX_ARRAY_LIT) ||
+            (as_struct(sm, st->u.let.ty) &&
+             st->u.let.init->kind != EX_STRUCT_LIT)) {
+            fail_static(sm, st->u.let.init->span,
+                        "composites are storage, not values");
+            return;
+        }
         it = type_expr(sm, st->u.let.init, st->u.let.ty);
         if (it == NULL)
             return;
-        if (!type_eq(it, st->u.let.ty)) {
+        if (!type_eq(sm, it, st->u.let.ty)) {
             fail_expected(sm, st->u.let.init->span, st->u.let.ty, it);
             return;
         }
@@ -1580,6 +1889,11 @@ static void walk_stmt(Sema *sm, const Stmt *st)
                                "' is a function, not a value");
                     return;
                 }
+                if (t->decl->kind == DE_STRUCT) {
+                    fail_named(sm, target->span, "'", target->u.name,
+                               "' is a struct, not a value");
+                    return;
+                }
                 if (!t->decl->mut) {
                     fail_named(sm, target->span, "cannot assign to immutable '",
                                target->u.name, "'");
@@ -1595,12 +1909,16 @@ static void walk_stmt(Sema *sm, const Stmt *st)
                 fail_static(sm, target->span, "arrays cannot be assigned");
                 return;
             }
+            if (as_struct(sm, tt)) {
+                fail_static(sm, target->span, "structs cannot be assigned");
+                return;
+            }
         } else {
-            /* an index chain rooted at a name, or a chain through a
-               dereference: assignment is allowed to mut bindings and
-               through pointers (syntax.md §5, §7.2) */
+            /* an index chain rooted at a name, a field chain, or a chain
+               through a dereference: assignment is allowed to mut bindings
+               and through pointers (syntax.md §5, §7.2) */
             const Expr *root = target;
-            while (root->kind == EX_INDEX)
+            while (root->kind == EX_INDEX || root->kind == EX_FIELD)
                 root = root->u.idx.base;
             if (root->kind == EX_IDENT) {
                 SemaLoc *l = loc_lookup(sm, root->u.name);
@@ -1615,6 +1933,11 @@ static void walk_stmt(Sema *sm, const Stmt *st)
                     if (t->decl->kind == DE_FN) {
                         fail_named(sm, root->span, "'", root->u.name,
                                    "' is a function, not a value");
+                        return;
+                    }
+                    if (t->decl->kind == DE_STRUCT) {
+                        fail_named(sm, root->span, "'", root->u.name,
+                                   "' is a struct, not a value");
                         return;
                     }
                     if (!t->decl->mut) {
@@ -1632,11 +1955,19 @@ static void walk_stmt(Sema *sm, const Stmt *st)
             tt = type_expr(sm, target, NULL);
             if (tt == NULL)
                 return;
+            if (tt->kind == TY_ARRAY) {
+                fail_static(sm, target->span, "arrays cannot be assigned");
+                return;
+            }
+            if (as_struct(sm, tt)) {
+                fail_static(sm, target->span, "structs cannot be assigned");
+                return;
+            }
         }
         vt = type_expr(sm, st->u.assign.value, tt);
         if (vt == NULL)
             return;
-        if (!type_eq(vt, tt)) {
+        if (!type_eq(sm, vt, tt)) {
             fail_expected(sm, st->u.assign.value->span, tt, vt);
             return;
         }
@@ -1646,7 +1977,7 @@ static void walk_stmt(Sema *sm, const Stmt *st)
         const Type *ct = type_expr(sm, st->u.ifsel.cond, NULL);
         if (ct == NULL)
             return;
-        if (!type_eq(ct, &T_BOOL)) {
+        if (!type_eq(sm, ct, &T_BOOL)) {
             fail_static(sm, st->u.ifsel.cond->span, "condition must be bool");
             return;
         }
@@ -1662,7 +1993,7 @@ static void walk_stmt(Sema *sm, const Stmt *st)
         u8 saved_loop;
         if (ct == NULL)
             return;
-        if (!type_eq(ct, &T_BOOL)) {
+        if (!type_eq(sm, ct, &T_BOOL)) {
             fail_static(sm, st->u.wh.cond->span, "condition must be bool");
             return;
         }
@@ -1682,7 +2013,12 @@ static void walk_stmt(Sema *sm, const Stmt *st)
             vt = type_expr(sm, st->u.ret.value, sm->fn_ret);
             if (vt == NULL)
                 return;
-            if (!type_eq(vt, sm->fn_ret)) {
+            if (as_struct(sm, vt)) {
+                fail_static(sm, st->u.ret.value->span,
+                            "structs cannot be returned");
+                return;
+            }
+            if (!type_eq(sm, vt, sm->fn_ret)) {
                 fail_expected(sm, st->u.ret.value->span, sm->fn_ret, vt);
                 return;
             }
@@ -1710,6 +2046,10 @@ static void walk_stmt(Sema *sm, const Stmt *st)
             fail_named(sm, sp, "'", st->u.call.name, "' is not a function");
             return;
         }
+        if (t->decl->kind == DE_STRUCT) {
+            fail_named(sm, sp, "'", st->u.call.name, "' is not a function");
+            return;
+        }
         fn = t->decl;
         if (st->u.call.nargs != fn->u.fn.nparams) {
             fail_2u(sm, sp, "expected ", fn->u.fn.nparams,
@@ -1721,7 +2061,12 @@ static void walk_stmt(Sema *sm, const Stmt *st)
             const Type *at = type_expr(sm, &st->u.call.args[i], pt);
             if (at == NULL)
                 return;
-            if (!type_eq(at, pt)) {
+            if (as_struct(sm, at)) {
+                fail_static(sm, st->u.call.args[i].span,
+                            "structs cannot be passed as arguments");
+                return;
+            }
+            if (!type_eq(sm, at, pt)) {
                 fail_expected(sm, st->u.call.args[i].span, pt, at);
                 return;
             }
@@ -1777,6 +2122,26 @@ static void check_global_init(Sema *sm, const Type *ty, const Expr *init,
     u32 i;
     if (sm->err)
         return;
+    if (as_struct(sm, ty)) {
+        const SemaStruct *st = as_struct(sm, ty);
+        u32 k;
+        if (init->kind != EX_STRUCT_LIT) {
+            /* route a non-literal initializer through the constant rules:
+               the mismatch reads "expected Point, found integer literal" */
+            CVal cv;
+            if (const_eval(sm, init, &cv))
+                return;
+            apply_const(sm, init, cv, ty);
+            return;
+        }
+        if (!struct_lit_names(sm, st, init))
+            return;
+        for (k = 0; k < init->u.slit.ninits; k++)
+            check_global_init(sm, st->decl->u.strct.fields[k].ty,
+                              init->u.slit.inits[k].val,
+                              init->u.slit.inits[k].val->span);
+        return;
+    }
     if (ty->kind == TY_ARRAY) {
         if (init->kind != EX_ARRAY_LIT) {
             CVal cv;
@@ -1812,6 +2177,13 @@ static void walk_decl(Sema *sm, const Decl *d)
     Span sp = d->span;
     if (sm->err)
         return;
+    if (d->kind == DE_STRUCT) {
+        SemaStruct *st = struct_lookup(sm, d->u.strct.name);
+        if (st == NULL)
+            return;   /* unreachable: pass 1 registered every top name */
+        struct_layout(sm, st, sp);
+        return;
+    }
     if (d->kind == DE_LET) {
         if (!check_type(sm, d->u.let.ty, sp, CTX_LET))
             return;
@@ -1867,6 +2239,8 @@ void sema_init(Sema *sm, const u8 *src)
     sm->err_buf[0] = '\0';
     sm->top = NULL;
     sm->ntop = 0;
+    sm->stbl = NULL;
+    sm->nstbl = 0;
     sm->loc = NULL;
     sm->nloc = 0;
     sm->loc_cap = 0;
@@ -1893,6 +2267,22 @@ int sema_run(Sema *sm, const Program *prog)
             Span sp = { 0, 1, 1 };
             fail_static(sm, sp, "program too large");
             return 1;
+        }
+    }
+    /* struct rows: one per struct declaration, filled on first use
+       (docs/sema.h SemaStruct; layout per syntax.md §4.6) */
+    {
+        u32 nst = 0;
+        for (i = 0; i < prog->ndecls; i++)
+            if (prog->decls[i].kind == DE_STRUCT)
+                nst++;
+        if (nst > 0) {
+            sm->stbl = arena_alloc(&sm->arena, (u64)nst * sizeof(SemaStruct));
+            if (sm->stbl == NULL) {
+                Span sp = { 0, 1, 1 };
+                fail_static(sm, sp, "program too large");
+                return 1;
+            }
         }
     }
     for (i = 0; i < prog->ndecls; i++) {

@@ -41,7 +41,7 @@ void arena_reset(Arena *a);
 
 /* ---- type nodes (docs/ast.md §4) ---- */
 
-typedef enum { TY_PRIM, TY_PTR, TY_ARRAY } TypeKind;
+typedef enum { TY_PRIM, TY_PTR, TY_ARRAY, TY_NAMED } TypeKind;
 typedef enum { PR_BOOL, PR_I8, PR_I16, PR_I32, PR_I64,
                PR_U8, PR_U16, PR_U32, PR_U64 } PrimKind;
 
@@ -54,6 +54,7 @@ struct Type {
     union {
         Type *inner;                          /* TY_PTR: pointee */
         struct { u64 len; Type *elem; } arr;  /* TY_ARRAY: [len]elem */
+        Slice name;                           /* TY_NAMED: struct type name */
     } u;
 };   /* sizeof = 24, align 8 */
 
@@ -63,7 +64,8 @@ struct Type {
 /* ---- expression nodes (docs/ast.md §5) ---- */
 
 typedef enum { EX_INT_LIT, EX_BOOL_LIT, EX_IDENT, EX_ARRAY_LIT,
-               EX_INDEX, EX_CALL, EX_UNARY, EX_BINARY, EX_CAST } ExprKind;
+               EX_STRUCT_LIT, EX_FIELD, EX_INDEX, EX_CALL, EX_UNARY,
+               EX_BINARY, EX_CAST } ExprKind;
 
 typedef enum { U_NEG, U_BNOT, U_NOT, U_DEREF, U_ADDR } UnaryOp;    /* 5 */
 
@@ -71,6 +73,11 @@ typedef enum { B_ADD, B_SUB, B_MUL, B_DIV, B_MOD,
                B_SHL, B_SHR,
                B_LT, B_LE, B_GT, B_GE, B_EQ, B_NE,
                B_AND, B_XOR, B_OR } BinaryOp;                      /* 16 */
+
+/* One entry of a struct literal (docs/ast.md §5): the field selector and
+   its value expression. 16 bytes, 8-aligned. Defined after Expr (each
+   references the other through pointers). */
+typedef struct FieldInitS FieldInit;
 
 /* Declared with a tag so the self-referencing union members compile (the
    same tagged form docs/ast.md §6 uses for Stmt). */
@@ -81,12 +88,15 @@ typedef struct ExprS {
     u8   op;       /* EX_UNARY: UnaryOp; EX_BINARY: BinaryOp; else 0 */
     u8   int_of;   /* EX_INT_LIT: as TK_INT_LIT; else 0 */
     u8   pad;      /* always written as 0, never read */
-    Span span;     /* START of the node: the span of its first token */
+    Span span;     /* START of the node: the span of its first token; EX_STRUCT_LIT
+                      spans its '{'; EX_FIELD spans its base's first token */
     union {
         u64        int_val;    /* EX_INT_LIT */
         u8         bool_val;   /* EX_BOOL_LIT */
         Slice      name;       /* EX_IDENT */
         struct { Expr *elems; u32 nelems; u32 pad; } arr;        /* EX_ARRAY_LIT */
+        struct { FieldInit *inits; u32 ninits; u32 pad; } slit;  /* EX_STRUCT_LIT */
+        struct { Expr *base; Slice name; } fld;                  /* EX_FIELD */
         struct { Expr *base; Expr *index; } idx;                 /* EX_INDEX */
         struct { Expr *callee; Expr *args; u32 nargs; u32 pad; } call;  /* EX_CALL */
         struct { Expr *operand; } un;                            /* EX_UNARY */
@@ -94,6 +104,8 @@ typedef struct ExprS {
         struct { Type *ty; Expr *operand; } cast;                /* EX_CAST */
     } u;
 } Expr;   /* sizeof = 40, align 8 */
+
+struct FieldInitS { Slice name; Expr *val; };
 /* ---- statement nodes (docs/ast.md §6) ---- */
 
 typedef struct StmtS Stmt;
@@ -121,17 +133,20 @@ struct StmtS {
 /* ---- declaration nodes and program root (docs/ast.md §7) ---- */
 
 typedef struct { Slice name; Type *ty; } Param;   /* 16 bytes */
+typedef struct { Slice name; Type *ty; } Field;   /* 16 bytes, struct field */
 
-typedef enum { DE_FN, DE_LET } DeclKind;
+typedef enum { DE_FN, DE_LET, DE_STRUCT } DeclKind;
 
 typedef struct {
     u8   kind;     /* DeclKind */
     u8   mut;      /* DE_LET: 1 = 'let mut'; else 0 */
     u16  pad;      /* always written as 0, never read */
-    Span span;     /* START of the node: the span of the 'fn' / 'let' token */
+    Span span;     /* START of the node: the span of the 'fn' / 'let' /
+                      'struct' token */
     union {
         struct { Slice name; Type *ret; Param *params; u32 nparams; u32 pad; Block *body; } fn;
         struct { Slice name; Type *ty; Expr *init; } let;
+        struct { Slice name; Field *fields; u32 nfields; u32 pad; } strct;
     } u;
 } Decl;   /* sizeof = 56, align 8 */
 
@@ -140,9 +155,11 @@ typedef struct { Decl *decls; u32 ndecls; u32 pad; } Program;   /* 16 bytes */
 /* Pinned sizes (docs/ast.md §10.3, x86_64 LP64). */
 _Static_assert(sizeof(Type) == 24,    "Type must be 24 bytes (docs/ast.md 10.3)");
 _Static_assert(sizeof(Expr) == 40,    "Expr must be 40 bytes (docs/ast.md 10.3)");
+_Static_assert(sizeof(FieldInit) == 16, "FieldInit must be 16 bytes (docs/ast.md 10.3)");
 _Static_assert(sizeof(Stmt) == 40,    "Stmt must be 40 bytes (docs/ast.md 10.3)");
 _Static_assert(sizeof(Block) == 16,   "Block must be 16 bytes (docs/ast.md 10.3)");
 _Static_assert(sizeof(Param) == 16,   "Param must be 16 bytes (docs/ast.md 10.3)");
+_Static_assert(sizeof(Field) == 16,   "Field must be 16 bytes (docs/ast.md 10.3)");
 _Static_assert(sizeof(Decl) == 56,    "Decl must be 56 bytes (docs/ast.md 10.3)");
 _Static_assert(sizeof(Program) == 16, "Program must be 16 bytes (docs/ast.md 10.3)");
 _Static_assert(_Alignof(Type) == 8 && _Alignof(Expr) == 8 && _Alignof(Stmt) == 8 &&

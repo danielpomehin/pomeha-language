@@ -6,7 +6,7 @@ The human only runs scripts, answers your questions and moves files. You own ana
 Reading order:
 1. `PROMPT.md` (your role and output)
 2. `META.md` (ids and output file names for this run)
-3. `AI_CONTEXT/PROJECT.md` (if present), `AI_CONTEXT/INDEX.md` (path | lines | summary), `AI_CONTEXT/BACKLOG.md`, `AI_CONTEXT/LOG.md` (if present)
+3. `AI_CONTEXT/PROJECT.md` (if present), `AI_CONTEXT/INDEX.md` (path | lines and KB | summary), `AI_CONTEXT/BACKLOG.md`, `AI_CONTEXT/LOG.md` (if present)
 4. Only the other files that are present in the archive and relevant to your role.
 
 Rules:
@@ -21,4 +21,4 @@ Patch format:
 - Paths relative to repo root, LF line endings, 3 lines of context, context lines copied exactly from the real files.
 - Output as a file with the name given in META.md, or as one single ```diff block. Nothing else inside it.
 - Touch only files allowed by your role/task.
-- Summaries file format: one line per file, `path | summary`, summary at most 20 words, facts only.
+- Summaries file format: one line per file, `path | summary`, at most 20 words, facts only. A summary says what the file IS now (its role and main contents), never what changed. Do not use: New, Added, Updated, Fixed, Synced, now, unchanged, removed. Bad: `New ELF writer, header fix`. Good: `ELF64 image writer for the Linux target: header layout, fixup pass, explicit errors.` Another reader will pick files for tasks from this line alone.

@@ -1,0 +1,41 @@
+// a1_struct_decl.pomeha — A1 `struct` declaration surface (syntax.md v0.2
+// §4.6; selfhosting.md §3 A1, task T21). Exercises: struct declarations with
+// primitive, pointer, array and named-composite fields; a full explicit
+// initializer (local, nested, array-of-struct); field access on a binding
+// (x.f) and through a pointer ((*p).f, no '->'); field assignment through a
+// mut binding; a self-reference through a pointer field; a pointer-to-struct
+// parameter taking &p; whole-struct copies absent (only fields move).
+//
+// Expected observables (docs/testing.md pattern):
+//   layer 3, Linux target: exit code 0. The result folds the program's
+//   struct computations: sum(&p) = 10 + 20 = 30, a[0].x + a[1].y = 1 + 4 = 5,
+//   o.rows[0].v (assigned from o.in.v = 100) + o.rows[1].v + o.in.v =
+//   100 + 2 + 100 = 202, q.x = 10; the return is 0 only when every check
+//   holds, 1 otherwise.
+//   layer 2, UEFI target: the emitted image is deterministic (docs/backend.md
+//   §6.1, TimeDateStamp 0) and byte-compares against the reference image.
+struct Point { x: u32, y: u32 }
+struct Inner { v: u64 }
+struct Outer { tag: u8, in: Inner, rows: [2]Inner, next: *Outer }
+fn sum(p: *Point) -> u64 {
+    return (*p).x as u64 + (*p).y as u64;
+}
+fn main() -> i32 {
+    let p: Point = { x: 10, y: 20 };
+    let mut q: Point = { x: 0, y: 0 };
+    q.x = p.x;
+    q.y = p.y;
+    let a: [2]Point = [{ x: 1, y: 2 }, { x: 3, y: 4 }];
+    let mut o: Outer = { tag: 7, in: { v: 100 }, rows: [{ v: 1 }, { v: 2 }],
+                         next: 0 as *Outer };
+    o.next = &o;
+    o.rows[0].v = o.in.v;
+    let s: u64 = sum(&p);
+    let t: u64 = a[0].x as u64 + a[1].y as u64;
+    let u: u64 = o.rows[0].v + o.rows[1].v + o.in.v;
+    let w: bool = o.tag == 7;
+    if w & (s == 30) & (t == 5) & (u == 202) & (q.x == 10) {
+        return 0;
+    }
+    return 1;
+}

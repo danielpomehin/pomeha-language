@@ -1,0 +1,39 @@
+// a1_struct_layout.pomeha — A1 `struct` layout facts (syntax.md v0.2 §4.6;
+// task T21). Fixes the deterministic layout the C compiler must produce:
+//   Pad { a: u8, b: u32, c: u16 }   a@0, b@4, c@8; alignment 4; size 12
+//   Inner { v: u64 }                v@0; alignment 8; size 8
+//   Outer { tag: u8, in: Inner, rows: [2]Inner, next: *Outer }
+//                                   tag@0, in@8, rows@16 (2 x 8), next@32;
+//                                   alignment 8; size 40
+// Padding bytes exist in the image and are never read. The program observes
+// the offsets at run time through explicit pointer casts of field addresses.
+//
+// Expected observables (docs/testing.md pattern):
+//   layer 3, Linux target: exit code 0. Each difference below is a layout
+//   fact: d_ab = 4 (u8 field then u32 field aligns to 4), d_bc = 4 (c@8),
+//   d_oi = 8 (tag@0, in@8), d_or = 8 (rows@16), d_on = 16 (next@32);
+//   WITNESS sums to 40. Any other exit code means the layout differs.
+//   layer 2, UEFI target: the emitted image is deterministic (docs/backend.md
+//   §6.1, TimeDateStamp 0) and byte-compares against the reference image;
+//   WITNESS lives in .data.
+struct Pad { a: u8, b: u32, c: u16 }
+struct Inner { v: u64 }
+struct Outer { tag: u8, in: Inner, rows: [2]Inner, next: *Outer }
+let mut WITNESS: u64 = 0;
+fn main() -> i32 {
+    let p: Pad = { a: 1, b: 2, c: 3 };
+    let o: Outer = { tag: 1, in: { v: 2 }, rows: [{ v: 3 }, { v: 4 }],
+                     next: 0 as *Outer };
+    let d_ab: u64 = (&p.b as u64) - (&p.a as u64);
+    let d_bc: u64 = (&p.c as u64) - (&p.b as u64);
+    let d_oi: u64 = (&o.in as u64) - (&o.tag as u64);
+    let d_or: u64 = (&o.rows as u64) - (&o.in as u64);
+    let d_on: u64 = (&o.next as u64) - (&o.rows as u64);
+    let ok: bool = (d_ab == 4) & (d_bc == 4) & (d_oi == 8) & (d_or == 8) &
+                   (d_on == 16);
+    WITNESS = d_ab + d_bc + d_oi + d_or + d_on;
+    if ok & (WITNESS == 40) {
+        return 0;
+    }
+    return 1;
+}
