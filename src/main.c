@@ -1,7 +1,9 @@
 /* main.c — pomeha compiler entry point.
    Temporary inspection command (TASK.md, T9): lex+parse a given .pomeha
-   file and print a readable AST dump. Flag name and dump format are this
-   file's choice, documented here:
+   file, run the sema stage after parsing (T11; pipeline order lexer,
+   parser, semantic, architecture.md §1) and print a readable AST dump of
+   the checked program. Flag name and dump format are this file's choice,
+   documented here:
 
      build/pomeha --dump-ast FILE.pomeha
 
@@ -14,7 +16,9 @@
    trace; a parenthesized expression prints as its inner expression.
 
    Errors: the diagnostic format is architecture.md §3, printed here until
-   diag.c lands; a failed run exits 1 and prints nothing on stdout. Reading
+   diag.c lands; a failed run exits 1 and prints nothing on stdout — parse
+   and sema each print only their one sticky first error; sema runs only
+   after a clean parse, the dump only after a clean sema run (§1). Reading
    the input is source.c's job in the full pipeline (architecture.md §2);
    until that file exists the read happens here. The real compiler CLI
    (--target NAME, input paths, -o PATH) arrives with later tasks; stdout
@@ -25,6 +29,7 @@
 #include <string.h>
 
 #include "parser.h"
+#include "sema.h"
 
 static const char *const PRIM_NAME[9] = {
     "bool", "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64",
@@ -309,6 +314,7 @@ static int cmd_dump_ast(const char *path)
     u32 len;
     int toolarge;
     Parser ps;
+    Sema sm;
     const Program *prog;
 
     src = read_file(path, &len, &toolarge);
@@ -324,6 +330,13 @@ static int cmd_dump_ast(const char *path)
     if (!prog) {
         fprintf(stderr, "%s:%u:%u: error: %s\n", path, ps.err_line,
                 ps.err_col, ps.err_msg);
+        free(src);
+        return 1;
+    }
+    sema_init(&sm, src);
+    if (sema_run(&sm, prog)) {
+        fprintf(stderr, "%s:%u:%u: error: %s\n", path, sm.err_line,
+                sm.err_col, sm.err_msg);
         free(src);
         return 1;
     }

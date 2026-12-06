@@ -8,3 +8,6 @@ T6 AST node layout and memory model
 T7 Sync README.md with the locked v0.1 docs
 T8 Lexer implementation with unit tests
 T9 Parser with AST dump and unit tests
+T10 Semantic analysis stage with unit tests
+T11 Wire the sema stage into src/main.c
+T12 Backend: x86_64 codegen and PE32+ writer for UEFI
