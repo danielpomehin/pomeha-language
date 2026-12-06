@@ -3,11 +3,17 @@
 LICENSE | 21 | MIT License text, Copyright (c) 2026 Daniel Pomehin; standard permissions and no-warranty terms.
 README.md | 118 | Synced with locked v0.1 docs: bool byte ops, no .bss, entry both targets, UEFI-first order, pmemsave checks, AI_CONTEXT layout.
 USAGE.md | 13 | Human-side workflow: run tools/ai.py next, upload the zips, save AI output to the printed paths, apply the patch, run done.
-build.sh | 8 | POSIX sh; compiles all src/*.c with cc -std=c11 -O2 into build/pomeha; no make or third-party tools.
+build.sh | 40 | Added test mode: compiles tests/test_*.c with src/*.c except src/main.c into build/, runs each, any failure exits nonzero.
 docs/architecture.md | 118 | Locked v0.1; PE32+ naming; codegen callee-saved sets exclude RBP; OS-services row matches stubs; TBD removed.
 docs/ast.md | 343 | T6 design: token struct, AST node kinds and C11 layouts, syntax v0.1 coverage table, static arena memory model.
 docs/backend.md | 140 | Locked v0.1; UEFI first (section 6), Linux second (section 7); entry stubs fixed to fn main() -> i32; .bss removed.
 docs/syntax.md | 569 | Locked v0.1; targets stated; == and != now defined on bool per 4.2 byte semantics.
 docs/testing.md | 51 | Locked v0.1; v0.1-observable checks: UEFI result address via pmemsave, Linux exit code; QEMU command boots the image.
-src/main.c | 5 | Compiler entry placeholder; empty main returns 0; no includes, zero dependencies.
+src/lexer.c | 307 | Stage 1: whitespace, comments, 21 reserved words, identifiers, decimal/hex/binary literals with u64 overflow flag, 29 symbols, maximal munch, sticky first-error state.
+src/lexer.h | 93 | TokenKind in ast.md 3.1 order, Token/Span/Slice with static asserts, explicit Lexer state, lexer_init and lexer_next.
+src/main.c | 341 | --dump-ast inspection command: reads one .pomeha file, prints readable indented AST dump with spans; nonzero exit on errors.
+src/parser.c | 1434 | Full v0.1 recursive-descent grammar with 8.1 precedence, arena bump lists, const-initializer restriction, sticky first-error reporting.
+src/parser.h | 205 | AST node layouts, Arena type, Parser state and parse entry per docs/ast.md; token and AST arena capacities defined.
+tests/test_lexer.c | 491 | Host unit tests with own main: every kind, munch boundaries, spans, comments, error positions and messages, sticky stop, 53-kind smoke stream.
+tests/test_parser.c | 1189 | Host unit tests, own main: every v0.1 construct, precedence, lvalues, spans, arena use, error positions and messages, sticky stop.
 tools/ai.py | 274 | Helper CLI: next prepares AI archives for the current step, done archives a finished cycle, index rebuilds INDEX.md, check runs git apply --check.

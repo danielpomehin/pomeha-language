@@ -1,0 +1,4 @@
+src/parser.h | AST node layouts, Arena type, Parser state and parse entry per docs/ast.md; token and AST arena capacities defined.
+src/parser.c | Full v0.1 recursive-descent grammar with 8.1 precedence, arena bump lists, const-initializer restriction, sticky first-error reporting.
+tests/test_parser.c | Host unit tests, own main: every v0.1 construct, precedence, lvalues, spans, arena use, error positions and messages, sticky stop.
+src/main.c | --dump-ast inspection command: reads one .pomeha file, prints readable indented AST dump with spans; nonzero exit on errors.
