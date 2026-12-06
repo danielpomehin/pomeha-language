@@ -7,6 +7,7 @@ build.sh | 40 | Added test mode: compiles tests/test_*.c with src/*.c except src
 docs/architecture.md | 118 | Locked v0.1; PE32+ naming; codegen callee-saved sets exclude RBP; OS-services row matches stubs; TBD removed.
 docs/ast.md | 343 | T6 design: token struct, AST node kinds and C11 layouts, syntax v0.1 coverage table, static arena memory model.
 docs/backend.md | 140 | Locked v0.1; UEFI first (section 6), Linux second (section 7); entry stubs fixed to fn main() -> i32; .bss removed.
+docs/selfhosting.md | 150 | New T17 draft: self-hosting plan (construct coverage table, Linux freestanding runtime, additions A1-A4, porting order, layout, settled and open decisions).
 docs/syntax.md | 569 | Locked v0.1; targets stated; == and != now defined on bool per 4.2 byte semantics.
 docs/testing.md | 51 | Locked v0.1; v0.1-observable checks: UEFI result address via pmemsave, Linux exit code; QEMU command boots the image.
 src/codegen.c | 2179 | Stage 4: table-driven x86_64 encoder, per-section buffers, fixups, MS x64 frames and slots, unbounded folding, entry stub, globals.
@@ -28,4 +29,5 @@ tests/test_parser.c | 1189 | Host unit tests, own main: every v0.1 construct, pr
 tests/test_sema.c | 856 | Host unit tests, own main: valid programs clean, error spans and messages, sticky stop.
 tests/uefi_main.pomeha | 18 | New minimal v0.1 sample: main stores u64 42 (40 + 2, run-time computed) at 0x1000000; address and expected bytes in comments.
 tools/ai.py | 274 | Helper CLI: next prepares AI archives for the current step, done archives a finished cycle, index rebuilds INDEX.md, check runs git apply --check.
+tools/linux_check.sh | 44 | New: builds the compiler, compiles tests/linux_main.pomeha with --target linux, runs the ELF64 natively, requires exit code 42.
 tools/uefi_check.sh | 85 | New: builds image, boots QEMU+OVMF per docs/testing.md, pmemsave-polls the result address, compares bytes, nonzero on mismatch.

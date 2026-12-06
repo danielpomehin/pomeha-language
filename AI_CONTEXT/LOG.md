@@ -14,3 +14,5 @@ T12 Backend: x86_64 codegen and PE32+ writer for UEFI
 T13 Wire UEFI target into main.c, first .efi verified
 T14 ELF64 SysV writer with host unit tests
 T15 Wire Linux target into main.c, first ELF run
+T16 Linux integration check script
+T17 Self-hosting design and porting plan

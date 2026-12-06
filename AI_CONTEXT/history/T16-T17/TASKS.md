@@ -1,0 +1,17 @@
+## T16 Linux integration check script
+Files: tools/linux_check.sh (new)
+Read: tools/uefi_check.sh, docs/testing.md, build.sh, src/main.c, tests/linux_main.pomeha
+Do: Create tools/linux_check.sh mirroring tools/uefi_check.sh in structure, output and error style: POSIX sh, no new dependencies, no QEMU/OVMF. It must build the compiler via build.sh, compile tests/linux_main.pomeha with build/pomeha using the --target linux CLI as implemented in src/main.c, execute the produced ELF64 natively on the host, and require exit code 42 (the value documented in tests/linux_main.pomeha). Acceptance: exits 0 with a pass line when the run exits 42; clear message and nonzero exit on build failure, missing inputs, compiler error or wrong exit code; behavior consistent with the Linux observable in docs/testing.md; no existing file is modified.
+
+## T17 Self-hosting design and porting plan
+Files: docs/selfhosting.md (new)
+Read: README.md, docs/syntax.md, docs/ast.md, docs/architecture.md, docs/backend.md, docs/testing.md
+Do: Write docs/selfhosting.md, the plan for replacing the temporary C compiler with a pomeha compiler, based only on the Read docs. Required content: (1) inventory of language constructs the compiler itself needs (from docs/ast.md node kinds and the pipeline in docs/architecture.md) mapped against v0.1 in docs/syntax.md as a table with a verdict per construct: covered / missing / needs decision; (2) the Linux runtime story for a freestanding, zero-dependency pomeha program: how file I/O (read sources, write output), arena memory (no .bss per docs/backend.md) and process exit are obtained without libc or assembly — name the exact mechanism, e.g. which syscall interface the backend must expose and how it enters the language or runtime; (3) module porting order with, per module, the bootstrap check that the pomeha compiler reproduces the C compiler's result (same .pomeha input, compare emitted bytes or use the docs/testing.md observables); (4) the source layout for the self-hosted compiler and how build.sh drives it until self-hosting completes; (5) a minimal list of proposed language additions, each justified against priorities 1-2 and explicitness. This task must not edit docs/syntax.md or any other existing file. Acceptance: no statement contradicts the locked v0.1 docs; every proposed addition traces to a concrete compiler need; settled decisions and open decisions are listed separately.
+
+## Backlog
+Context upkeep after this batch: append T16 and T17 outcomes to LOG.md, refresh the stale Pending line in PROJECT.md status, drop done items from BACKLOG.md.
+Review docs/selfhosting.md with the user; settle proposed language additions against priorities 1-2; bump docs/syntax.md to v0.2 only if additions are accepted.
+Port the lexer module to pomeha per docs/selfhosting.md with host unit tests and a bootstrap check against the C compiler.
+Continue porting in dependency order: parser, sema, codegen, pe/elf writers, main driver; verify each against C-compiler output.
+Switch build.sh to the self-hosted compiler once it reproduces both targets; retire the C compiler.
+OS work starts as a separate project with its own repository and context; this repo only ships the compiler and its docs.

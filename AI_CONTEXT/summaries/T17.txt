@@ -1,0 +1,2 @@
+docs/selfhosting.md | New T17 draft: self-hosting plan (construct coverage table, Linux freestanding runtime, additions A1-A4, porting order, layout, settled and open decisions).
+AI_CONTEXT/summaries/T17.txt | New T17 summaries file: one path | summary line per file created by this task (docs/selfhosting.md and this file).
