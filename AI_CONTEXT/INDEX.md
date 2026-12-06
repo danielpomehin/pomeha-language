@@ -7,20 +7,27 @@ build.sh | 40 | Added test mode: compiles tests/test_*.c with src/*.c except src
 docs/architecture.md | 118 | Locked v0.1; PE32+ naming; codegen callee-saved sets exclude RBP; OS-services row matches stubs; TBD removed.
 docs/ast.md | 343 | T6 design: token struct, AST node kinds and C11 layouts, syntax v0.1 coverage table, static arena memory model.
 docs/backend.md | 140 | Locked v0.1; UEFI first (section 6), Linux second (section 7); entry stubs fixed to fn main() -> i32; .bss removed.
+docs/selfhosting.md | 150 | New T17 draft: self-hosting plan (construct coverage table, Linux freestanding runtime, additions A1-A4, porting order, layout, settled and open decisions).
 docs/syntax.md | 569 | Locked v0.1; targets stated; == and != now defined on bool per 4.2 byte semantics.
 docs/testing.md | 51 | Locked v0.1; v0.1-observable checks: UEFI result address via pmemsave, Linux exit code; QEMU command boots the image.
 src/codegen.c | 2179 | Stage 4: table-driven x86_64 encoder, per-section buffers, fixups, MS x64 frames and slots, unbounded folding, entry stub, globals.
-src/codegen.h | 151 | Codegen interface: Target descriptor, section/fixup/label model, codegen_init/run, pe_write; documents pe.c deviation.
+src/codegen.h | 164 | Declares elf_write and target_linux beside the pe.c pair; int_arg_regs widened to 6 for SysV; stack_arg_base comment updated.
+src/elf.c | 167 | New ELF64 SysV writer: SysV descriptor values, header-page layout, one fixup patch pass, static ABS64, explicit errors, zero dependencies.
 src/lexer.c | 307 | Stage 1: whitespace, comments, 21 reserved words, identifiers, decimal/hex/binary literals with u64 overflow flag, 29 symbols, maximal munch, sticky first-error state.
 src/lexer.h | 93 | TokenKind in ast.md 3.1 order, Token/Span/Slice with static asserts, explicit Lexer state, lexer_init and lexer_next.
-src/main.c | 354 | cmd_dump_ast runs sema after parse; valid program dumps unchanged; sema error prints one span message, exits 1.
+src/main.c | 458 | Build mode takes --target uefi or linux: cmd_build gets Target plus writer, elf_write path added; usage and unknown-target error unchanged.
 src/parser.c | 1434 | Full v0.1 recursive-descent grammar with 8.1 precedence, arena bump lists, const-initializer restriction, sticky first-error reporting.
 src/parser.h | 205 | AST node layouts, Arena type, Parser state and parse entry per docs/ast.md; token and AST arena capacities defined.
 src/pe.c | 264 | UEFI descriptor values and PE32+ writer: layout, one fixup patch pass, .reloc when ABS64 exists, image serialization.
 src/sema.c | 1930 | Stage 3 checks: resolution, operator, assignment, call and const rules, unbounded const-eval, sticky errors.
 src/sema.h | 80 | Stage 3 interface: Sema state, name tables, 32 MiB arena, sema_init and sticky sema_run.
+tests/linux_main.pomeha | 17 | New Linux integration sample: main returns i32 40+2 computed at run time; expected exit code 42 in a comment.
 tests/test_codegen.c | 817 | Host unit tests with own main: instruction bytes, PE header and section layout, fixup resolution, fold and narrow rules.
+tests/test_elf.c | 658 | New host tests, own main: ELF/program header fields, section layout, fixup resolution incl. ABS64, explicit §7 error paths.
 tests/test_lexer.c | 491 | Host unit tests with own main: every kind, munch boundaries, spans, comments, error positions and messages, sticky stop, 53-kind smoke stream.
 tests/test_parser.c | 1189 | Host unit tests, own main: every v0.1 construct, precedence, lvalues, spans, arena use, error positions and messages, sticky stop.
 tests/test_sema.c | 856 | Host unit tests, own main: valid programs clean, error spans and messages, sticky stop.
+tests/uefi_main.pomeha | 18 | New minimal v0.1 sample: main stores u64 42 (40 + 2, run-time computed) at 0x1000000; address and expected bytes in comments.
 tools/ai.py | 274 | Helper CLI: next prepares AI archives for the current step, done archives a finished cycle, index rebuilds INDEX.md, check runs git apply --check.
+tools/linux_check.sh | 44 | New: builds the compiler, compiles tests/linux_main.pomeha with --target linux, runs the ELF64 natively, requires exit code 42.
+tools/uefi_check.sh | 85 | New: builds image, boots QEMU+OVMF per docs/testing.md, pmemsave-polls the result address, compares bytes, nonzero on mismatch.

@@ -1,0 +1,4 @@
+src/main.c | Added build mode --target uefi: parse, sema, codegen with target_uefi, pe_write, image write; dump mode unchanged.
+tools/uefi_check.sh | New: builds image, boots QEMU+OVMF per docs/testing.md, pmemsave-polls the result address, compares bytes, nonzero on mismatch.
+tests/uefi_main.pomeha | New minimal v0.1 sample: main stores u64 42 (40 + 2, run-time computed) at 0x1000000; address and expected bytes in comments.
+AI_CONTEXT/summaries/T13.txt | T13 summaries: one path | summary line per file created or changed in this task.

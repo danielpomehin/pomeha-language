@@ -1,0 +1,280 @@
+diff --git a/AI_CONTEXT/summaries/T13.txt b/AI_CONTEXT/summaries/T13.txt
+new file mode 100644
+index 000000000000..0c4a0783c8f7
+--- /dev/null
++++ b/AI_CONTEXT/summaries/T13.txt
+@@ -0,0 +1,4 @@
++src/main.c | Added build mode --target uefi: parse, sema, codegen with target_uefi, pe_write, image write; dump mode unchanged.
++tools/uefi_check.sh | New: builds image, boots QEMU+OVMF per docs/testing.md, pmemsave-polls the result address, compares bytes, nonzero on mismatch.
++tests/uefi_main.pomeha | New minimal v0.1 sample: main stores u64 42 (40 + 2, run-time computed) at 0x1000000; address and expected bytes in comments.
++AI_CONTEXT/summaries/T13.txt | T13 summaries: one path | summary line per file created or changed in this task.
+diff --git a/src/main.c b/src/main.c
+index b2944c4147e2..f3c95bd6a48c 100755
+--- a/src/main.c
++++ b/src/main.c
+@@ -1,11 +1,14 @@
+ /* main.c — pomeha compiler entry point.
+-   Temporary inspection command (TASK.md, T9): lex+parse a given .pomeha
+-   file, run the sema stage after parsing (T11; pipeline order lexer,
+-   parser, semantic, architecture.md §1) and print a readable AST dump of
+-   the checked program. Flag name and dump format are this file's choice,
+-   documented here:
++   Two commands, one per run (pipeline order lexer, parser, semantic,
++   codegen, architecture.md §1; CLI per architecture.md §2: --target NAME,
++   input paths, -o PATH, all required, no defaults):
+ 
+      build/pomeha --dump-ast FILE.pomeha
++     build/pomeha --target uefi FILE.pomeha -o IMAGE.efi
++
++   --dump-ast (T9/T11): lex+parse a given .pomeha file, run the sema stage
++   after parsing and print a readable AST dump of the checked program.
++   Flag name and dump format are this file's choice, documented here:
+ 
+    Dump format: one line per node, children indented two spaces per level.
+    Every node line ends with @line:col, the node's start span (docs/ast.md
+@@ -15,14 +18,22 @@
+    and their children below. Parens, whitespace and comments leave no
+    trace; a parenthesized expression prints as its inner expression.
+ 
+-   Errors: the diagnostic format is architecture.md §3, printed here until
+-   diag.c lands; a failed run exits 1 and prints nothing on stdout — parse
+-   and sema each print only their one sticky first error; sema runs only
+-   after a clean parse, the dump only after a clean sema run (§1). Reading
+-   the input is source.c's job in the full pipeline (architecture.md §2);
+-   until that file exists the read happens here. The real compiler CLI
+-   (--target NAME, input paths, -o PATH) arrives with later tasks; stdout
+-   of the compiler stays unused — only this inspection command prints. */
++   --target uefi (T13): after a clean sema run, run the codegen stage on
++   the UEFI target descriptor (codegen_init/codegen_run) and write the
++   image with pe_write, per the entry-stub contract fn main() -> i32
++   (docs/backend.md §6). pe_write serializes in memory only; the output
++   file is written here (codegen.h). Only uefi exists so far (backend.md
++   §7, the Linux writer, is a later task); any other --target name is an
++   error, and compilation has no default target (architecture.md §4). One
++   input file until source.c lands (architecture.md §2). The diagnostic
++   format is architecture.md §3, printed here until diag.c lands: a failed
++   run exits 1 and prints nothing on stdout; each stage prints its one
++   sticky first error, and codegen/pe_write failures carry no source
++   position (codegen.h), so their location is omitted. Success prints
++   nothing; the image is written only after every stage succeeded (§1).
++   AST dump mode is unchanged. Reading the input is source.c's job in the
++   full pipeline (architecture.md §2); until that file exists the read
++   and the output write happen here. */
+ 
+ #include <stdio.h>
+ #include <stdlib.h>
+@@ -30,6 +41,7 @@
+ 
+ #include "parser.h"
+ #include "sema.h"
++#include "codegen.h"
+ 
+ static const char *const PRIM_NAME[9] = {
+     "bool", "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64",
+@@ -345,10 +357,91 @@ static int cmd_dump_ast(const char *path)
+     return 0;
+ }
+ 
++/* T13: --target uefi — parse, sema, codegen on target_uefi, pe_write;
++   the image file write is this file's IO (codegen.h: pe_write does no
++   file IO). Same single-error exit-1 path as the dump command. */
++static int cmd_build(const char *path, const char *outpath)
++{
++    u8 *src;
++    u32 len;
++    int toolarge;
++    Parser ps;
++    Sema sm;
++    Codegen cg;
++    const Program *prog;
++    u8 *image;
++    u64 size;
++    const char *err_msg;
++    FILE *f;
++
++    src = read_file(path, &len, &toolarge);
++    if (!src) {
++        if (toolarge)
++            fprintf(stderr, "error: %s: file larger than 2^32-1 bytes\n", path);
++        else
++            fprintf(stderr, "error: cannot read %s\n", path);
++        return 1;
++    }
++    parser_init(&ps, 0, src, len);
++    prog = parser_run(&ps);
++    if (!prog) {
++        fprintf(stderr, "%s:%u:%u: error: %s\n", path, ps.err_line,
++                ps.err_col, ps.err_msg);
++        free(src);
++        return 1;
++    }
++    sema_init(&sm, src);
++    if (sema_run(&sm, prog)) {
++        fprintf(stderr, "%s:%u:%u: error: %s\n", path, sm.err_line,
++                sm.err_col, sm.err_msg);
++        free(src);
++        return 1;
++    }
++    codegen_init(&cg, prog, &target_uefi, src);
++    if (codegen_run(&cg)) {
++        fprintf(stderr, "error: %s\n", cg.err_msg);
++        free(src);
++        return 1;
++    }
++    if (pe_write(&cg, &image, &size, &err_msg)) {
++        fprintf(stderr, "error: %s\n", err_msg);
++        free(src);
++        return 1;
++    }
++    f = fopen(outpath, "wb");
++    if (!f) {
++        fprintf(stderr, "error: cannot write %s\n", outpath);
++        free(src);
++        return 1;
++    }
++    if (fwrite(image, 1, (size_t)size, f) != (size_t)size) {
++        fclose(f);
++        fprintf(stderr, "error: cannot write %s\n", outpath);
++        free(src);
++        return 1;
++    }
++    if (fclose(f) != 0) {
++        fprintf(stderr, "error: cannot write %s\n", outpath);
++        free(src);
++        return 1;
++    }
++    free(src);
++    return 0;
++}
++
+ int main(int argc, char **argv)
+ {
+     if (argc == 3 && strcmp(argv[1], "--dump-ast") == 0)
+         return cmd_dump_ast(argv[2]);
++    if (argc == 6 && strcmp(argv[1], "--target") == 0 &&
++        strcmp(argv[4], "-o") == 0) {
++        if (strcmp(argv[2], "uefi") != 0) {
++            fprintf(stderr, "error: unknown target '%s'\n", argv[2]);
++            return 1;
++        }
++        return cmd_build(argv[3], argv[5]);
++    }
+     fprintf(stderr, "usage: pomeha --dump-ast FILE.pomeha\n");
++    fprintf(stderr, "       pomeha --target uefi FILE.pomeha -o IMAGE.efi\n");
+     return 1;
+ }
+diff --git a/tests/uefi_main.pomeha b/tests/uefi_main.pomeha
+new file mode 100644
+index 000000000000..b83dc4205653
+--- /dev/null
++++ b/tests/uefi_main.pomeha
+@@ -0,0 +1,18 @@
++// T13 UEFI integration sample (docs/testing.md, layer 2: pomeha v0.1 has
++// no output facilities, docs/syntax.md §13, so a computed value is stored
++// at a fixed guest address and read back with the QEMU monitor pmemsave).
++// Minimal valid v0.1 program; exercises locals, runtime add, int->pointer
++// cast, deref store and the fn main() -> i32 entry contract.
++//
++// Result address: 0x1000000 (guest physical, RAM under OVMF/QEMU).
++// Expected bytes at that address: 2a 00 00 00 00 00 00 00
++// (u64 42 little-endian; the sum 40 + 2 is computed at run time).
++// tools/uefi_check.sh encodes exactly these values.
++
++fn main() -> i32 {
++    let a: u64 = 40;
++    let b: u64 = 2;
++    let p: *u64 = 0x1000000 as *u64;
++    *p = a + b;
++    return 0;
++}
+diff --git a/tools/uefi_check.sh b/tools/uefi_check.sh
+new file mode 100755
+index 000000000000..33833eafdf90
+--- /dev/null
++++ b/tools/uefi_check.sh
+@@ -0,0 +1,85 @@
++#!/bin/sh
++# uefi_check.sh — T13: verify the UEFI target end to end, exactly the
++# verification documented in docs/testing.md (layer 2):
++#   1. build the compiler (./build.sh) and compile the sample to a .efi,
++#   2. boot it in QEMU+OVMF as EFI/BOOT/BOOTX64.EFI on a virtual FAT drive,
++#   3. pmemsave the sample's fixed result address,
++#   4. compare the bytes with the expected value recorded next to the
++#      sample (tests/uefi_main.pomeha header comment),
++#   5. exit nonzero on any mismatch (build, boot or bytes).
++# Serial log is captured for diagnosis only (build/tests/uefi_serial.log).
++# OVMF and QEMU are test-only infrastructure (docs/testing.md); set
++# OVMF_FD to the firmware path if it is not in the usual locations.
++
++set -u
++
++# All paths below are docs/testing.md paths relative to the repo root.
++cd "$(dirname "$0")/.." || exit 1
++
++IMAGE=build/tests/uefi_main.efi
++FATDIR=build/tests/uefi
++SERIAL=build/tests/uefi_serial.log
++DUMP=build/tests/uefi_result.bin
++EXPECTED=build/tests/uefi_expected.bin
++RESULT_ADDR=0x1000000                     # fixed guest address (see sample)
++RESULT_BYTES='\052\000\000\000\000\000\000\000'   # u64 42, little-endian
++
++fail() {
++    echo "uefi_check: FAIL: $1" >&2
++    exit 1
++}
++
++# OVMF firmware: OVMF_FD overrides, else the first of the usual locations
++# (docs/testing.md boots with -bios OVMF.fd).
++OVMF=${OVMF_FD:-}
++if [ -z "$OVMF" ]; then
++    for f in OVMF.fd /usr/share/OVMF/OVMF.fd /usr/share/ovmf/OVMF.fd \
++             /usr/share/OVMF/OVMF_CODE.fd /usr/share/qemu/OVMF.fd \
++             /usr/share/edk2-ovmf/x64/OVMF.fd; do
++        if [ -f "$f" ]; then
++            OVMF=$f
++            break
++        fi
++    done
++fi
++if [ -z "$OVMF" ] || [ ! -f "$OVMF" ]; then
++    fail "OVMF firmware not found; set OVMF_FD=/path/to/OVMF.fd"
++fi
++command -v qemu-system-x86_64 >/dev/null 2>&1 ||
++    fail "qemu-system-x86_64 not found"
++
++# Build the compiler, then the image; both must succeed.
++./build.sh || fail "build.sh failed"
++mkdir -p build/tests || fail "cannot create build/tests"
++./build/pomeha --target uefi tests/uefi_main.pomeha -o "$IMAGE" ||
++    fail "compiler failed on tests/uefi_main.pomeha"
++
++# Boot setup: image as EFI/BOOT/BOOTX64.EFI (docs/testing.md).
++rm -rf "$FATDIR"
++mkdir -p "$FATDIR/EFI/BOOT" || fail "cannot create $FATDIR/EFI/BOOT"
++cp "$IMAGE" "$FATDIR/EFI/BOOT/BOOTX64.EFI" || fail "cannot copy image"
++printf "$RESULT_BYTES" > "$EXPECTED" || fail "cannot write $EXPECTED"
++rm -f "$DUMP"
++
++# Boot and poll: pmemsave the result address once per second; stop as soon
++# as the bytes match, otherwise give the guest the full timeout, then stop.
++{
++    i=0
++    while [ $i -lt 60 ]; do
++        printf 'pmemsave %s 8 %s\n' "$RESULT_ADDR" "$DUMP"
++        sleep 1
++        if [ -f "$DUMP" ] && cmp -s "$EXPECTED" "$DUMP"; then
++            break
++        fi
++        i=$((i + 1))
++    done
++    printf 'stop\nquit\n'
++} | qemu-system-x86_64 -bios "$OVMF" \
++    -drive format=raw,file=fat:rw:$FATDIR \
++    -serial file:$SERIAL \
++    -monitor stdio -display none >/dev/null || fail "qemu failed"
++
++# Final comparison against the stopped VM's memory.
++cmp -s "$EXPECTED" "$DUMP" ||
++    fail "result mismatch at $RESULT_ADDR (diagnosis: $SERIAL)"
++echo "uefi_check: PASS"
