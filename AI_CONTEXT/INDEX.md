@@ -14,12 +14,13 @@ src/codegen.h | 164 | Declares elf_write and target_linux beside the pe.c pair; 
 src/elf.c | 167 | New ELF64 SysV writer: SysV descriptor values, header-page layout, one fixup patch pass, static ABS64, explicit errors, zero dependencies.
 src/lexer.c | 307 | Stage 1: whitespace, comments, 21 reserved words, identifiers, decimal/hex/binary literals with u64 overflow flag, 29 symbols, maximal munch, sticky first-error state.
 src/lexer.h | 93 | TokenKind in ast.md 3.1 order, Token/Span/Slice with static asserts, explicit Lexer state, lexer_init and lexer_next.
-src/main.c | 447 | Added build mode --target uefi: parse, sema, codegen with target_uefi, pe_write, image write; dump mode unchanged.
+src/main.c | 458 | Build mode takes --target uefi or linux: cmd_build gets Target plus writer, elf_write path added; usage and unknown-target error unchanged.
 src/parser.c | 1434 | Full v0.1 recursive-descent grammar with 8.1 precedence, arena bump lists, const-initializer restriction, sticky first-error reporting.
 src/parser.h | 205 | AST node layouts, Arena type, Parser state and parse entry per docs/ast.md; token and AST arena capacities defined.
 src/pe.c | 264 | UEFI descriptor values and PE32+ writer: layout, one fixup patch pass, .reloc when ABS64 exists, image serialization.
 src/sema.c | 1930 | Stage 3 checks: resolution, operator, assignment, call and const rules, unbounded const-eval, sticky errors.
 src/sema.h | 80 | Stage 3 interface: Sema state, name tables, 32 MiB arena, sema_init and sticky sema_run.
+tests/linux_main.pomeha | 17 | New Linux integration sample: main returns i32 40+2 computed at run time; expected exit code 42 in a comment.
 tests/test_codegen.c | 817 | Host unit tests with own main: instruction bytes, PE header and section layout, fixup resolution, fold and narrow rules.
 tests/test_elf.c | 658 | New host tests, own main: ELF/program header fields, section layout, fixup resolution incl. ABS64, explicit §7 error paths.
 tests/test_lexer.c | 491 | Host unit tests with own main: every kind, munch boundaries, spans, comments, error positions and messages, sticky stop, 53-kind smoke stream.

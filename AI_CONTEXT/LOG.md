@@ -13,3 +13,4 @@ T11 Wire the sema stage into src/main.c
 T12 Backend: x86_64 codegen and PE32+ writer for UEFI
 T13 Wire UEFI target into main.c, first .efi verified
 T14 ELF64 SysV writer with host unit tests
+T15 Wire Linux target into main.c, first ELF run

@@ -1,0 +1,17 @@
+// T15 Linux integration sample (docs/testing.md, layer 3: the executable
+// is run directly on the host and its exit code is checked; v0.1 has no
+// output facilities, docs/syntax.md §13, so the only observable is the
+// fn main() -> i32 result, which the entry stub passes to exit_group,
+// docs/backend.md §7.2; a faulty program terminates by signal instead).
+// Minimal valid v0.1 program; exercises locals, runtime add and the
+// fn main() -> i32 entry contract.
+//
+// Expected exit code: 42
+// (i32 42; the sum 40 + 2 is computed at run time, so it cannot be
+// constant-folded).
+
+fn main() -> i32 {
+    let a: i32 = 40;
+    let b: i32 = 2;
+    return a + b;
+}

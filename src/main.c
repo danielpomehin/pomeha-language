@@ -5,6 +5,7 @@
 
      build/pomeha --dump-ast FILE.pomeha
      build/pomeha --target uefi FILE.pomeha -o IMAGE.efi
+     build/pomeha --target linux FILE.pomeha -o EXE
 
    --dump-ast (T9/T11): lex+parse a given .pomeha file, run the sema stage
    after parsing and print a readable AST dump of the checked program.
@@ -18,22 +19,22 @@
    and their children below. Parens, whitespace and comments leave no
    trace; a parenthesized expression prints as its inner expression.
 
-   --target uefi (T13): after a clean sema run, run the codegen stage on
-   the UEFI target descriptor (codegen_init/codegen_run) and write the
-   image with pe_write, per the entry-stub contract fn main() -> i32
-   (docs/backend.md §6). pe_write serializes in memory only; the output
-   file is written here (codegen.h). Only uefi exists so far (backend.md
-   §7, the Linux writer, is a later task); any other --target name is an
-   error, and compilation has no default target (architecture.md §4). One
-   input file until source.c lands (architecture.md §2). The diagnostic
-   format is architecture.md §3, printed here until diag.c lands: a failed
-   run exits 1 and prints nothing on stdout; each stage prints its one
-   sticky first error, and codegen/pe_write failures carry no source
-   position (codegen.h), so their location is omitted. Success prints
-   nothing; the image is written only after every stage succeeded (§1).
-   AST dump mode is unchanged. Reading the input is source.c's job in the
-   full pipeline (architecture.md §2); until that file exists the read
-   and the output write happen here. */
+   --target uefi|linux (T13/T15): after a clean sema run, run the codegen
+   stage on the target descriptor (codegen_init/codegen_run) and serialize
+   the image with pe_write (uefi, PE32+) or elf_write (linux, ELF64 SysV),
+   per the entry-stub contract fn main() -> i32 (docs/backend.md §6/§7).
+   Both writers serialize in memory only; the output file is written here
+   (codegen.h). Only these two targets exist (backend.md §6, §7); any
+   other --target name is an error, and compilation has no default target
+   (architecture.md §4). One input file until source.c lands
+   (architecture.md §2). The diagnostic format is architecture.md §3,
+   printed here until diag.c lands: a failed run exits 1 and prints
+   nothing on stdout; each stage prints its one sticky first error, and
+   codegen/writer failures carry no source position (codegen.h), so their
+   location is omitted. Success prints nothing; the image is written only
+   after every stage succeeded (§1). AST dump mode is unchanged. Reading
+   the input is source.c's job in the full pipeline (architecture.md §2);
+   until that file exists the read and the output write happen here. */
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -357,10 +358,18 @@ static int cmd_dump_ast(const char *path)
     return 0;
 }
 
-/* T13: --target uefi — parse, sema, codegen on target_uefi, pe_write;
-   the image file write is this file's IO (codegen.h: pe_write does no
-   file IO). Same single-error exit-1 path as the dump command. */
-static int cmd_build(const char *path, const char *outpath)
+/* Target image writer: pe_write for uefi, elf_write for linux; identical
+   signatures (codegen.h), both serialize in memory only, so the whole
+   build path below is shared and only the descriptor and writer differ. */
+typedef int (*ImageWriter)(Codegen *cg, u8 **image, u64 *size,
+                           const char **err_msg);
+
+/* T13/T15: --target build — parse, sema, codegen on the given target
+   descriptor, then the target writer (pe_write for uefi, elf_write for
+   linux); the image file write is this file's IO (codegen.h: the writers
+   do no file IO). Same single-error exit-1 path as the dump command. */
+static int cmd_build(const char *path, const char *outpath, const Target *tgt,
+                     ImageWriter writer)
 {
     u8 *src;
     u32 len;
@@ -397,13 +406,13 @@ static int cmd_build(const char *path, const char *outpath)
         free(src);
         return 1;
     }
-    codegen_init(&cg, prog, &target_uefi, src);
+    codegen_init(&cg, prog, tgt, src);
     if (codegen_run(&cg)) {
         fprintf(stderr, "error: %s\n", cg.err_msg);
         free(src);
         return 1;
     }
-    if (pe_write(&cg, &image, &size, &err_msg)) {
+    if (writer(&cg, &image, &size, &err_msg)) {
         fprintf(stderr, "error: %s\n", err_msg);
         free(src);
         return 1;
@@ -435,13 +444,15 @@ int main(int argc, char **argv)
         return cmd_dump_ast(argv[2]);
     if (argc == 6 && strcmp(argv[1], "--target") == 0 &&
         strcmp(argv[4], "-o") == 0) {
-        if (strcmp(argv[2], "uefi") != 0) {
-            fprintf(stderr, "error: unknown target '%s'\n", argv[2]);
-            return 1;
-        }
-        return cmd_build(argv[3], argv[5]);
+        if (strcmp(argv[2], "uefi") == 0)
+            return cmd_build(argv[3], argv[5], &target_uefi, pe_write);
+        if (strcmp(argv[2], "linux") == 0)
+            return cmd_build(argv[3], argv[5], &target_linux, elf_write);
+        fprintf(stderr, "error: unknown target '%s'\n", argv[2]);
+        return 1;
     }
     fprintf(stderr, "usage: pomeha --dump-ast FILE.pomeha\n");
     fprintf(stderr, "       pomeha --target uefi FILE.pomeha -o IMAGE.efi\n");
+    fprintf(stderr, "       pomeha --target linux FILE.pomeha -o EXE\n");
     return 1;
 }
