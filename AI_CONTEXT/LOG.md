@@ -16,3 +16,4 @@ T14 ELF64 SysV writer with host unit tests
 T15 Wire Linux target into main.c, first ELF run
 T16 Linux integration check script
 T17 Self-hosting design and porting plan
+T18 Consolidate selfhosting decisions for user review

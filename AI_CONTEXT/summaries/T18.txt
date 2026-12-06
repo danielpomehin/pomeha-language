@@ -1,0 +1,2 @@
+docs/selfhosting.md | Section 8 Decisions for review appended: D1-D4 additions accept/reject, D5-D8 other open points; rest unchanged.
+AI_CONTEXT/summaries/T18.txt | T18 summaries: two lines, selfhosting.md decisions section appended; syntax.md untouched.

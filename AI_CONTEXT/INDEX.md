@@ -7,7 +7,7 @@ build.sh | 40 | Added test mode: compiles tests/test_*.c with src/*.c except src
 docs/architecture.md | 118 | Locked v0.1; PE32+ naming; codegen callee-saved sets exclude RBP; OS-services row matches stubs; TBD removed.
 docs/ast.md | 343 | T6 design: token struct, AST node kinds and C11 layouts, syntax v0.1 coverage table, static arena memory model.
 docs/backend.md | 140 | Locked v0.1; UEFI first (section 6), Linux second (section 7); entry stubs fixed to fn main() -> i32; .bss removed.
-docs/selfhosting.md | 150 | New T17 draft: self-hosting plan (construct coverage table, Linux freestanding runtime, additions A1-A4, porting order, layout, settled and open decisions).
+docs/selfhosting.md | 210 | Section 8 Decisions for review appended: D1-D4 additions accept/reject, D5-D8 other open points; rest unchanged.
 docs/syntax.md | 569 | Locked v0.1; targets stated; == and != now defined on bool per 4.2 byte semantics.
 docs/testing.md | 51 | Locked v0.1; v0.1-observable checks: UEFI result address via pmemsave, Linux exit code; QEMU command boots the image.
 src/codegen.c | 2179 | Stage 4: table-driven x86_64 encoder, per-section buffers, fixups, MS x64 frames and slots, unbounded folding, entry stub, globals.
