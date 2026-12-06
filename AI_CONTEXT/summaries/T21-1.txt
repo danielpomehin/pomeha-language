@@ -1,0 +1,7 @@
+README.md | Project overview: priorities, language summary with example, implemented compiler status, targets (UEFI first, Linux second), build and tests, repo layout, AI workflow, docs list, non-goals.
+docs/ast.md | AST and token design (v0.2): token struct, node kinds and C11 layouts including structs (TY_NAMED, DE_STRUCT, EX_FIELD, EX_STRUCT_LIT), syntax coverage table, static arena memory model.
+docs/selfhosting.md | Self-hosting design and porting plan: language needs of the compiler, additions A1-A4, porting order, section 8 review items D1-D8 with recorded outcomes (resolved 2026-12-06).
+docs/syntax.md | Language specification pomeha v0.2: design rules, lexical syntax, types including struct (4.6), bindings, functions, control flow, expressions and precedence, const evaluation, rule for adding features (section 13).
+tests/selfhost/corpus/a1_struct_decl.pomeha | Corpus program: struct declarations with primitive, pointer, array and nested fields, full initializers, field access and assignment; expected Linux exit code 0.
+tests/selfhost/corpus/a1_struct_errors.pomeha | Corpus of 11 struct error cases with exact stderr texts; case 1 active, the rest commented out.
+tests/selfhost/corpus/a1_struct_layout.pomeha | Corpus program: struct layout facts via field-address differences; expected Linux exit code 0.

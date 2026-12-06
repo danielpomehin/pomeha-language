@@ -35,6 +35,7 @@ mkdir -p build/tests || fail "cannot create build/tests"
 rm -f "$EXE"
 ./build/pomeha --target linux "$SAMPLE" -o "$EXE" ||
     fail "compiler failed on $SAMPLE"
+chmod +x "$EXE" || fail "cannot make $EXE executable"
 
 # Run natively and require the expected exit code; a signal death or a
 # failed exec reports a status that fails the comparison too.

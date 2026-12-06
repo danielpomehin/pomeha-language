@@ -199,13 +199,13 @@ static FieldInit *finit(const char *pat, u32 rel, u32 len, Expr *val)
     return f;
 }
 
-static Expr *e_struct(FieldInit **list, u32 n)
+static Expr *e_struct(FieldInit *list, u32 n)
 {
     Expr *e = ex(EX_STRUCT_LIT);
     u32 i;
     e->u.slit.ninits = n;
     if (n) {
-        for (i = 0; i < n; i++) finits[n_finits++] = *list[i];
+        for (i = 0; i < n; i++) finits[n_finits++] = list[i];
         e->u.slit.inits = &finits[n_finits - n];
     } else {
         e->u.slit.inits = NULL;
@@ -906,14 +906,14 @@ static void test_struct(void)
     /* struct Pt { x: u32, y: u32 } and struct Pad { a: u8, b: u32 } */
     {
         Field *pf = &fields[n_fields];
-        fields[n_fields++] = *fld("x: u32", 0, 1, tu32);
-        fields[n_fields++] = *fld("y: u32", 0, 1, tu32);
+        fld("x: u32", 0, 1, tu32);
+        fld("y: u32", 0, 1, tu32);
         list[0] = d_struct("struct Pt", 7, 2, pf, 2);
     }
     {
         Field *bf = &fields[n_fields];
-        fields[n_fields++] = *fld("a: u8", 0, 1, tu8);
-        fields[n_fields++] = *fld("b: u32", 0, 1, tu32);
+        fld("a: u8", 0, 1, tu8);
+        fld("b: u32", 0, 1, tu32);
         bf_pad = bf;
     }
     /* fn main() -> i32 { let mut p = {1,2}; p.y = 5; let q = &p; (*q).x = 9;
@@ -923,7 +923,7 @@ static void test_struct(void)
         finit("x: 1", 0, 1, e_int(1));
         finit("y: 2", 0, 1, e_int(2));
         Stmt *l1 = st_let("let mut p", 8, 1, ty_named("p: Pt", 3, 2),
-                          e_struct(&pi, 2), 1);
+                          e_struct(pi, 2), 1);
         Stmt *s1 = st_assign(e_field(e_ident("p.y", 0, 1), "y: u32", 0, 1),
                              e_int(5));
         Stmt *l2 = st_let("let q", 4, 1, ty_ptr(ty_named("q: *Pt", 4, 2)),
@@ -944,20 +944,20 @@ static void test_struct(void)
         finit("x: 3", 0, 1, e_int(3));
         finit("y: 4", 0, 1, e_int(4));
         list[2] = d_let("ORIGIN", 0, 6, ty_named("ORIGIN: Pt", 8, 2),
-                        e_struct(&oi, 2), 0);
+                        e_struct(oi, 2), 0);
     }
     {
         FieldInit *gi = &finits[n_finits];
         finit("x: 5", 0, 1, e_int(5));
         finit("y: 6", 0, 1, e_int(6));
-        list[3] = d_let("G", 0, 1, ty_named("G: Pt", 3, 2), e_struct(&gi, 2), 1);
+        list[3] = d_let("G", 0, 1, ty_named("G: Pt", 3, 2), e_struct(gi, 2), 1);
     }
     {
         FieldInit *pi = &finits[n_finits];
         finit("a: 7", 0, 1, e_int(7));
         finit("b: 9", 0, 1, e_int(9));
         list[4] = d_let("P0", 0, 2, ty_named("P0: Pad", 4, 3),
-                        e_struct(&pi, 2), 0);
+                        e_struct(pi, 2), 0);
     }
     /* Pad's declaration comes last in the source; names resolve in two
        passes, so the decl list keeps the source order */

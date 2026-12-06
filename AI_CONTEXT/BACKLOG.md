@@ -1,4 +1,5 @@
-Context upkeep: append T19-T21 outcomes to LOG.md, fix the stale Pending status in PROJECT.md, drop T16-T18 from BACKLOG.md.
+Fix the Linux entry stub: src/codegen.c emits no exit_group syscall (docs/backend.md section 7.2), so the produced ELF returns from _start and crashes; tools/linux_check.sh fails. After the fix add `sh tools/linux_check.sh` to AI_CONTEXT/test.cmd.
+Codegen: nested struct literals (a struct literal as a field value or as an array element) fail with `internal: struct literal outside an initializer`, though syntax.md section 4.6 allows them and tests/selfhost/corpus/a1_struct_decl.pomeha and a1_struct_layout.pomeha use them. Add codegen support and unit tests for nested and array-of-struct literals, then compile both corpus programs for both targets.
 A2 `union`: spec (syntax.md v0.3, ast.md if touched), C implementation, unit tests, corpus programs — §13, one construct at a time.
 A3 `size_of(T)`: spec (syntax.md v0.4), C implementation, unit tests, corpus programs.
 A4 `builtin fn syscall`: spec (syntax.md v0.5), C implementation, unit tests, corpus programs; Linux-only lowering per selfhosting.md §2.
