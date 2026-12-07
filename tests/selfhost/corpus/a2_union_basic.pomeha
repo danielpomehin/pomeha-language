@@ -1,0 +1,120 @@
+// ============================================================
+// T37 corpus a2_union_basic - union basics (docs/syntax.md 4.7).
+//
+// Covers: union declarations, one-member literals (local and
+// global), member reads and writes on bindings and through
+// pointers, cross-member views of one storage, address-of a
+// member, a member store with a loop-computed run-time value.
+//
+// The program checks itself and returns the number of the first
+// failed check (1-based, numbered in the comments); the exit
+// code is 0 exactly when every check passed. v0.x has no output
+// facilities, the exit code is the only observable
+// (docs/testing.md, layer 3). The expected Linux exit code is
+// recorded for tools/corpus_check.sh on the next line.
+// expected exit: 0
+// ============================================================
+
+// Declarations: comma-separated members, at least one, no
+// trailing comma; all members overlap at offset 0 (4.7).
+// Cell: largest member u64; alignment 8; size 8.
+union Cell { whole: u64, byte: u8, halves: [2]u32 }
+// V: a at 0..2, b at 0..1; alignment 2; size 4, byte 3 padding.
+union V { a: [3]u8, b: u16 }
+
+// Global unions: constant one-member initializers; every byte
+// outside the named member is written 0 (4.7, 6.3).
+let SEED: Cell = { byte: 7 };
+let G: V = { b: 0x0102 };
+
+// Unions are storage, not values: members move through
+// pointers (4.7).
+fn store_half(p: *Cell, v: u32) {
+    (*p).halves[0] = v;
+    return;
+}
+
+fn load_byte(p: *Cell) -> u8 {
+    return (*p).byte;
+}
+
+fn main() -> i32 {
+    // One-member literal: the remaining bytes of the storage are
+    // written 0, so the u64 view of the same bytes reads 7.
+    let mut u: Cell = { byte: 7 };
+    if u.whole != 7 {
+        return 1;               // check 1: u.whole is 7
+    }
+
+    // Member stores overlay at offset 0; every member sees them.
+    u.halves[0] = 9;
+    if u.whole != 9 {
+        return 2;               // check 2: u.whole is 9
+    }
+    if u.byte != 9 {
+        return 3;               // check 3: u.byte is 9
+    }
+
+    u.halves[1] = 1;
+    if u.whole != 0x100000009 {
+        return 4;               // check 4: u.whole is 0x100000009
+    }
+
+    // Access through an explicit dereference; there is no ->.
+    let pu: *Cell = &u;
+    (*pu).whole = 0;
+    if (*pu).byte != 0 {
+        return 5;               // check 5: (*pu).byte is 0
+    }
+
+    // Members are written and read through pointers.
+    store_half(pu, 5);
+    if u.whole != 5 {
+        return 6;               // check 6: u.whole is 5
+    }
+    if load_byte(&u) != 5 {
+        return 7;               // check 7: load_byte(&u) is 5
+    }
+
+    // &c.m is the member's address; offset 0 for every member.
+    let pb: *u8 = &u.byte;
+    *pb = 3;
+    if u.whole != 3 {
+        return 8;               // check 8: u.whole is 3
+    }
+
+    // A store with a run-time value: acc is computed by a loop,
+    // not folded (acc = 0+1+2+3 = 6).
+    let mut i: u64 = 0;
+    let mut acc: u64 = 0;
+    while i < 4 {
+        acc = acc + i;
+        i = i + 1;
+    }
+    u.byte = acc as u8;
+    if u.whole != 6 {
+        return 9;               // check 9: u.whole is 6
+    }
+
+    // Cross-member reads of immutable global unions.
+    if SEED.whole != 7 {
+        return 10;              // check 10: SEED.whole is 7
+    }
+    if SEED.halves[0] != 7 {
+        return 11;              // check 11: SEED.halves[0] is 7
+    }
+    if G.a[0] != 2 {
+        return 12;              // check 12: G.a[0] is 2
+    }
+    if G.a[1] != 1 {
+        return 13;              // check 13: G.a[1] is 1
+    }
+    if G.a[2] != 0 {
+        return 14;              // check 14: G.a[2] is 0
+    }
+    if G.b != 0x0102 {
+        return 15;              // check 15: G.b is 0x0102
+    }
+
+    return 0;
+}

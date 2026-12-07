@@ -4,23 +4,41 @@ Input: PROJECT.md, INDEX.md, BACKLOG.md and LOG.md (if present), META.md. Source
 
 Do:
 1. Decide yourself what to do next: take it from BACKLOG.md, otherwise from the goals in PROJECT.md. Do not wait for the user to define tasks. If something that changes the plan is unknown (priority, preference, ambiguity), ask the user ONE message with all questions and wait.
-2. Make one batch of 1 to 5 independent tasks that can be done in parallel by different people who see only their own files: pairwise disjoint `Files` (files that are changed), no dependencies between tasks. If the work is sequential, plan only the first step and put the rest in Backlog. Each task must be small (a few files, one chat).
-3. Choose files from INDEX.md using the summaries. `Files` = files the task changes or creates (new ones marked `(new)`). `Read` = existing files the worker must see but not change (specs, interfaces, docs it depends on). The worker gets ONLY Files and Read, so put everything it needs in Read. Read lists may overlap between tasks. Never list AI_CONTEXT files.
-3a. Keep Files plus Read of each task within the budget in META.md (sizes are in INDEX.md). Prefer headers, specs and docs over implementation files in Read; read an implementation file only if the task depends on its behavior. If a task does not fit, split it or trim Read.
-3b. Do not create tasks for maintaining AI_CONTEXT (INDEX, LOG, BACKLOG, summaries are maintained by the tooling). PROJECT.md is edited only if a stable fact in it became wrong.
-4. Task ids start at the id given in META.md and are consecutive.
+2. Plan ahead in WAVES, within the limits in META.md (waves, tasks per wave, tasks in total).
+   - Tasks of one wave run in parallel in separate chats: pairwise disjoint `Files`, and no task `Read`s a file that another task of the same wave changes or creates.
+   - A wave starts only after the previous wave is applied and tested. Put a task in a later wave if it depends on the result of an earlier task (a file, interface or behavior it creates or changes).
+   - Plan only as far as it is predictable. A later-wave task may rely only on facts that the earlier tasks' `Do` pin down (file paths, names, signatures). If the next step depends on something you cannot know yet, stop and leave it in Backlog.
+3. Each task is small (a few files, one chat). Choose files from INDEX.md using the summaries. `Files` = files the task changes or creates (new ones marked `(new)`). `Read` = existing files the worker must see but not change (specs, interfaces, docs); for a later wave, files created by an earlier wave may appear in `Read` and `Files`. The worker gets ONLY Files and Read, so put everything it needs in Read. Never list AI_CONTEXT files.
+   Keep Files plus Read of each task within the budget in META.md (sizes are in INDEX.md). Prefer headers, specs and docs over implementation files in Read; read an implementation file only if the task depends on its behavior. If a task does not fit, split it or trim Read.
+4. Do not create tasks for maintaining AI_CONTEXT (INDEX, LOG, BACKLOG, summaries are maintained by the tooling). PROJECT.md is edited only if a stable fact in it became wrong.
+5. Task ids start at the id in META.md and are consecutive across waves.
+6. Every task gets a `Check:` line: ONE shell command, runnable from the repo root with tools that are already in the repo (build scripts, test runners, existing check scripts), that exits 0 only if the task's acceptance criteria hold, for example compiling the task's sample programs. Use `Check: -` only if no such command is possible. You cannot run it, so keep it simple and use only commands you can see in PROJECT.md or INDEX.md.
+
+The tooling rejects a plan that breaks the wave rules (shared files, a task reading a file another task of its wave changes, unknown files) and sends the problem back to you.
 
 Output exactly this and nothing else (the user saves it as AI_CONTEXT/TASKS.md):
+
+# Wave 1
 
 ## T12 Short title
 Files: path/a.py, path/b.py, path/new.py (new)
 Read: path/spec.md, path/api.h
 Do: precise description of the change and acceptance criteria.
+Check: sh tools/some_check.sh
 
 ## T13 Short title
 Files: ...
 Read: ...
 Do: ...
+Check: ...
+
+# Wave 2
+
+## T14 Short title
+Files: ...
+Read: ...
+Do: ... (state exactly what it relies on from wave 1)
+Check: ...
 
 ## Backlog
-Ordered next steps after this batch, one short line each.
+Ordered next steps after these waves, one short line each.

@@ -144,6 +144,88 @@ void codegen_init(Codegen *g, const Program *prog, const Target *tgt, const u8 *
    returns 1 with the message recorded; sticky, no recovery. */
 int codegen_run(Codegen *cg);
 
+/* ---- union emission (docs/ast.md §7.1; declared by T32, defined in
+   codegen.c by T35; T36 checks the emitted bytes in tests/test_codegen.c
+   against this block plus docs/ast.md) ----
+
+   Member offset use. Every member offset is the constant 0: all members
+   overlap on the union's first byte, there is no per-member offset table,
+   and &c.m is *T at the union's own address. The union reading of
+   EX_FIELD is the struct field path with two substitutions: the union's
+   member table for the field table (resolved by the same route the
+   struct path resolves fields) and offset 0 for the field offset.
+   Everything else is the existing struct code: base address computation,
+   the member's type driving width and value rules (bool members follow
+   the same raw-byte rule as bool fields, ast.md §7.1), load/store
+   opcodes, chain continuation over composite members (c.halves[i],
+   u.s.f), and the ST_ASSIGN / U_ADDR / U_DEREF contexts. A member store
+   writes exactly the member's bytes and leaves the rest of the storage
+   as the initializer left it.
+
+   Storage overlap. Alignment is the maximum member alignment, size is
+   the largest member size rounded up to that alignment (member sizes and
+   alignments are the struct field rule values the composite sizing
+   machinery already produces — ast.md §4.6, §7.1); the trailing bytes
+   are padding, written 0 at initialization and never read, since no
+   member reaches them. Every composite size, alignment and stride
+   computation that already handles struct types handles union types
+   through cg_union_size / cg_union_align the same way: a union-typed
+   local occupies a slot sized cg_union_size and aligned cg_union_align,
+   the element stride of an array of unions is cg_union_size (already
+   alignment-rounded), and a union-typed struct field sits like any
+   composite field at the offset its alignment forces. Recursion cannot
+   occur: the checker rejects recursive value chains over structs and
+   unions as one graph (ast.md §7.1).
+
+   Literal lowering (runtime positions only: local ST_LET.init and the
+   nested runtime positions — array-literal elements of union type,
+   union-typed fields and members inside an enclosing literal; the
+   checker guarantees exactly one FieldInit entry). Fixed order:
+   (1) zero the full cg_union_size at the destination, from offset 0
+   upward, as immediate-to-memory stores of the largest width that fits
+   the remaining bytes (8/4/2/1), unaligned allowed — consumes no
+   register; (2) evaluate the single member value through the ordinary
+   expression path — no destination register is held across this step,
+   the member expression may contain calls; (3) write the member value at
+   offset 0 by the ordinary rule for its type: width-store for
+   primitives, bool and pointers, the existing aggregate-literal lowering
+   in place for struct, union and array members. Zeroing first keeps the
+   whole storage defined before any side effect of the member expression.
+   Const and global positions emit no code: the global emitter writes the
+   member's constant bytes at offset 0 and 0 for every remaining byte of
+   cg_union_size, no runtime init pass, section per the existing global
+   rule. A union-typed local is fully written exactly once, at creation
+   (initializers are mandatory); whole-union assignment, argument passing
+   and return are checker errors, so no union copy lowering exists.
+
+   Register policy. Unions add none: no register beyond the struct
+   path's, only caller-saved registers of the current target (no
+   callee-saved register beyond the prologue's fixed saves, RSP/RBP never
+   as data), no spills, no save/restore, no register state across a
+   member access. Nothing tracks a tag — no discrimination state anywhere
+   in codegen (ast.md §7.1), and no new Codegen state. Example (ast.md
+   §7.1): union V { a: [3]u8, b: u16 } has alignment 2, size 4, byte 3
+   padding; a local V { b: x } zeroes 4 bytes, then stores 2 at offset 0. */
+
+/* Layout facts of a resolved union declaration (DE_STRUCT with
+   is_union = 1), computed from its Field array alone: member sizes and
+   alignments per the struct field rule (ast.md §4.6, §7.1), the union
+   formula on top. Returns 0 for anything that is not a union
+   declaration. */
+u64 cg_union_size(const Decl *u);
+u32 cg_union_align(const Decl *u);
+
+/* Emit the union reading of EX_STRUCT_LIT at the destination the
+   enclosing position owns (fresh local slot, array element, enclosing
+   literal field): zero-then-store per the rules above. */
+void cg_union_lit(Codegen *cg, const Expr *lit);
+
+/* Emit the union reading of EX_FIELD: the member's address (base address
+   + 0) in the register the struct field-address path uses; the load,
+   store, address-of and chain contexts continue from it per the rules
+   above. */
+void cg_union_field(Codegen *cg, const Expr *e);
+
 /* ---- PE32+ writer (pe.c): layout, one fixup patch pass, serialization ----
    (backend.md §2 steps 2–4; §6.1 image format). Consumes codegen's output
    as-is; writes nothing to disk — main.c owns the file IO around it. */

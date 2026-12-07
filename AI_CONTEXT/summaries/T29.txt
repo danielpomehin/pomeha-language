@@ -1,0 +1,1 @@
+tests/test_codegen.c | Host codegen unit tests: min/rich/fold/narrow/struct cases plus nested-struct and array-of-struct literal byte-pattern cases with folded .rodata/.data images.

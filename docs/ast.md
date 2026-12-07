@@ -1,8 +1,8 @@
-Status: draft v0.2 (2026-12-06; revised from draft v0.1 by task T21)
+Status: draft v0.3 (2026-12-06; draft v0.2 by task T21, union by task T26)
 
 # pomeha — AST node layout and memory model
 
-Design record for T6, revised by T21 (addition A1 `struct`). Decides: the shared token structure, the AST node kinds and their fixed C11 layouts, and the memory model of the compiler stages. Sources: docs/syntax.md v0.2 (the only syntax source) and docs/architecture.md v0.1 (pipeline, module layout, error funnel). This doc adds no syntax and no semantics: every node kind here restates a construct of docs/syntax.md §2–§12, and the kind sets are closed — everything in syntax.md §13 stays out. The T21 revision adds the struct material (TK_STRUCT, TK_DOT, TY_NAMED, DE_STRUCT + Field, EX_FIELD, EX_STRUCT_LIT + FieldInit) and touches nothing else; every size, capacity and owner in this doc is fixed.
+Design record for T6, revised by T21 (addition A1 `struct`) and T26 (addition A2 `union`). Decides: the shared token structure, the AST node kinds and their fixed C11 layouts, and the memory model of the compiler stages. Sources: docs/syntax.md v0.3 (the only syntax source) and docs/architecture.md v0.1 (pipeline, module layout, error funnel). This doc adds no syntax and no semantics: every node kind here restates a construct of docs/syntax.md §2–§12, and the kind sets are closed — everything in syntax.md §13 stays out. The T21 revision adds the struct material (TK_STRUCT, TK_DOT, TY_NAMED, DE_STRUCT + Field, EX_FIELD, EX_STRUCT_LIT + FieldInit) and touches nothing else. The T26 revision adds the union material (TK_UNION; union declarations as DE_STRUCT with an is_union flag, §7.1 here; union type references through TY_NAMED, union literals and member access through EX_STRUCT_LIT / EX_FIELD) and touches nothing else; every size, capacity and owner in this doc is fixed.
 
 ## 1. Principles
 
@@ -33,18 +33,18 @@ The lexer fills tokens; the parser consumes them. Token structures land in lexer
 
 ### 3.1 TokenKind
 
-55 kinds, stored as u8, in this fixed order:
+56 kinds, stored as u8, in this fixed order:
 
-- 13 keywords (§3.3): `TK_AS TK_BREAK TK_CONTINUE TK_ELSE TK_FALSE TK_FN TK_IF TK_LET TK_MUT TK_RETURN TK_STRUCT TK_TRUE TK_WHILE`
+- 14 keywords (§3.3): `TK_AS TK_BREAK TK_CONTINUE TK_ELSE TK_FALSE TK_FN TK_IF TK_LET TK_MUT TK_RETURN TK_STRUCT TK_TRUE TK_UNION TK_WHILE`
 - 9 primitive type names (§3.3): `TK_T_BOOL TK_T_I8 TK_T_I16 TK_T_I32 TK_T_I64 TK_T_U8 TK_T_U16 TK_T_U32 TK_T_U64`
 - 1 identifier: `TK_IDENT` (§3.2)
 - 1 literal: `TK_INT_LIT` (§3.4)
 - 30 symbols (§3.5): `TK_LPAREN TK_RPAREN TK_LBRACE TK_RBRACE TK_LBRACKET TK_RBRACKET TK_COMMA TK_SEMI TK_COLON TK_ARROW TK_ASSIGN TK_EQ TK_NE TK_LT TK_LE TK_GT TK_GE TK_PLUS TK_MINUS TK_STAR TK_SLASH TK_PERCENT TK_SHL TK_SHR TK_AMP TK_PIPE TK_CARET TK_TILDE TK_BANG TK_DOT`
 - 1 terminator: `TK_EOF`
 
-(13 + 9 + 1 + 1 + 30 + 1 = 55; the v0.1 prose here miscounted its own list as "52 kinds / 28 symbols", which lexer.h documented and T21 corrected.)
+(14 + 9 + 1 + 1 + 30 + 1 = 56; the v0.1 prose here miscounted its own list as "52 kinds / 28 symbols", which lexer.h documented and T21 corrected.)
 
-`true` and `false` are keyword tokens; the boolean literal becomes an EX_BOOL_LIT node (§5 here). `struct` is TK_STRUCT; `.` is TK_DOT, the field selector of EX_FIELD (§5). Lexical errors never produce tokens: the lexer reports through diag.h and aborts (fail-fast), so a token stream is always well-formed.
+`true` and `false` are keyword tokens; the boolean literal becomes an EX_BOOL_LIT node (§5 here). `struct` is TK_STRUCT; `union` is TK_UNION (§4.7); `.` is TK_DOT, the field selector of EX_FIELD (§5). Lexical errors never produce tokens: the lexer reports through diag.h and aborts (fail-fast), so a token stream is always well-formed.
 
 ### 3.2 Token
 
@@ -72,7 +72,7 @@ All tokens of all input files are allocated contiguously in the token arena, fil
 
 ## 4. Type nodes (src/ast.h)
 
-Types occur in parameters, return clauses, `let` statements (local and global), cast targets and struct fields. A type is a small tree of four kinds:
+Types occur in parameters, return clauses, `let` statements (local and global), cast targets, struct fields and union members (§4.6, §4.7). A type is a small tree of four kinds:
 
 ```c
 typedef enum { TY_PRIM, TY_PTR, TY_ARRAY, TY_NAMED } TypeKind;
@@ -88,19 +88,19 @@ struct Type {
     union {
         Type *inner;                          /* TY_PTR: pointee */
         struct { u64 len; Type *elem; } arr;  /* TY_ARRAY: [len]elem */
-        Slice name;                           /* TY_NAMED: struct type name */
+        Slice name;                           /* TY_NAMED: struct or union type name */
     } u;
 };   /* sizeof = 24, align 8 */
 ```
 
 - `type = { "*" } type_body` and `array_type = "[" integer_literal "]" type` (§12.2): each `*` is one TY_PTR; `[N]T` is one TY_ARRAY whose `len` is copied from the integer-literal token — the array length is not an expression node. `N >= 1` (§4.4) is a checker rule; the grammar accepts `[0]`.
-- `named_type = identifier` (§12.2, v0.2): a TY_NAMED names the struct declaration of §7 with that name; it occurs wherever a struct type is written (`let p: Point`, `*Point`, `[4]Point`, struct fields). The name is a source slice, never copied; the checker resolves it against the flat namespace and reports type errors at the containing construct.
+- `named_type = identifier` (§12.2, v0.2): a TY_NAMED names the struct or union declaration of §7 with that name; it occurs wherever a struct or union type is written (`let p: Point`, `let c: Cell`, `*Point`, `[4]Cell`, struct fields, union members). The name is a source slice, never copied; the checker resolves it against the flat namespace and reports type errors at the containing construct. Whether the name denotes the struct or the union is a checker fact: the node records the written identifier only (§12.3).
 - Types have no span: every type error reports the span of the construct containing the type (declaration, let, cast), which the checker already has.
 - Type nodes are allocated per occurrence. The semantic stage may canonicalize types into its own tables; the AST never rewrites.
 
 ## 5. Expression nodes
 
-Eleven kinds, the complete expression surface of the grammar (§8, §10, §12.2, §4.6):
+Eleven kinds, the complete expression surface of the grammar (§8, §10, §12.2, §4.6, §4.7):
 
 | ExprKind | construct | payload |
 |---|---|---|
@@ -108,8 +108,8 @@ Eleven kinds, the complete expression surface of the grammar (§8, §10, §12.2,
 | EX_BOOL_LIT | `true` / `false` (§3.3) | u8, 0 or 1 |
 | EX_IDENT | variable read (§3.2) | name Slice |
 | EX_ARRAY_LIT | array literal (§10) | contiguous Expr elements + u32 count |
-| EX_STRUCT_LIT | struct literal `{ f: e, ... }` (§4.6) | contiguous FieldInit entries + u32 count |
-| EX_FIELD | `x.f` field access (§4.6) | base Expr, field name Slice |
+| EX_STRUCT_LIT | struct or union literal `{ f: e, ... }` (§4.6, §4.7) | contiguous FieldInit entries + u32 count |
+| EX_FIELD | `x.f` field or member access (§4.6, §4.7) | base Expr, field name Slice |
 | EX_INDEX | `e[i]` (§8.2) | base Expr, index Expr |
 | EX_CALL | `callee(args)` (§6.4) | callee Expr, args + u32 count |
 | EX_UNARY | `-` `~` `!` `*` `&` (§8.1 level 2) | UnaryOp tag, operand |
@@ -159,9 +159,9 @@ struct FieldInitS { Slice name; Expr *val; };   /* 16 bytes */
 ```
 
 - Position decides `*` (§12.3): prefix is U_DEREF inside EX_UNARY, infix is B_MUL inside EX_BINARY. There is one U_ADDR; its operand and any deref/index/field operands are lvalue-form expressions the checker restricts (§8.2).
-- EX_STRUCT_LIT (v0.2, §4.6): the literal is a primary whose span is its `{` token; the type comes from the position's expected type, exactly like an array literal. Entries are one contiguous FieldInit array (one arena bump); the checker enforces the full explicit field list (every field, declaration order). The empty form `{ }` parses with ninits 0 and is rejected by the checker with its count message.
-- EX_FIELD (v0.2, §4.6): the base is a full expression (`x.f` on a binding, `(*p).f` after an explicit dereference, `a[i].f`); the selector is a source Slice, never copied. The node's span is its BASE's span (the START rule of §2, the same shape as EX_INDEX); the checker reports unknown-field errors at the node span.
-- EX_CALL.callee, EX_INDEX.base and EX_FIELD.base are full expressions: the grammar allows postfix chains such as `f(x)(y)`, `f(x)[i]` and `a[i].f.g` (§12.2), and deliberately accepts forms the checker rejects (§12.3) — only a top-level function name is callable (§6.4), only an array-typed expression is indexable (§8.2), and only a struct-typed expression admits a field (§4.6). The AST stores what was written; narrowing is semantic.
+- EX_STRUCT_LIT (v0.2, §4.6; v0.3, §4.7): the literal is a primary whose span is its `{` token; the type comes from the position's expected type, exactly like an array literal, and the same expected type decides the reading: the full field list for a struct-typed position, exactly one named member for a union-typed position (§12.3). Entries are one contiguous FieldInit array (one arena bump); the checker enforces the full explicit field list (every field, declaration order) for a struct and the one-member form for a union (§7.1 here). The empty form `{ }` parses with ninits 0 and is rejected by the checker with its count message, in both readings.
+- EX_FIELD (v0.2, §4.6; §4.7): the base is a full expression (`x.f` on a binding, `(*p).f` after an explicit dereference, `a[i].f`); the selector is a source Slice, never copied. The node's span is its BASE's span (the START rule of §2, the same shape as EX_INDEX); the checker reports unknown-field and unknown-member errors at the node span.
+- EX_CALL.callee, EX_INDEX.base and EX_FIELD.base are full expressions: the grammar allows postfix chains such as `f(x)(y)`, `f(x)[i]` and `a[i].f.g` (§12.2), and deliberately accepts forms the checker rejects (§12.3) — only a top-level function name is callable (§6.4), only an array-typed expression is indexable (§8.2), and only a struct- or union-typed expression admits a field or member (§4.6, §4.7). The AST stores what was written; narrowing is semantic.
 - Sibling lists (args, elems, inits) are contiguous arrays: one arena bump per list; the parent stores the pointer and the u32 count.
 - There is no parentheses node and no operator-precedence node: the ladder of §8.1 is fully encoded by nesting EX_BINARY/EX_UNARY with their op tags.
 - Literal typing rules L1–L4 and constant folding (§8.6) read these nodes; they add no fields. The AST stores the literal as written; the semantic stage decides its type.
@@ -203,19 +203,20 @@ struct StmtS {
 
 ```c
 typedef struct { Slice name; Type *ty; } Param;   /* 16 bytes */
-typedef struct { Slice name; Type *ty; } Field;   /* 16 bytes, struct field (§4.6) */
+typedef struct { Slice name; Type *ty; } Field;   /* 16 bytes, struct field (§4.6) or union member (§4.7) */
 
 typedef enum { DE_FN, DE_LET, DE_STRUCT } DeclKind;
 
 typedef struct {
     u8   kind;     /* DeclKind */
     u8   mut;      /* DE_LET: 1 = 'let mut'; else 0 */
-    u16  pad;
+    u8   is_union; /* DE_STRUCT: 1 = union declaration (§4.7, §7.1 here); else 0 */
+    u8   pad;
     Span span;
     union {
         struct { Slice name; Type *ret; Param *params; u32 nparams; u32 pad; Block *body; } fn;
         struct { Slice name; Type *ty; Expr *init; } let;
-        struct { Slice name; Field *fields; u32 nfields; u32 pad; } strct;   /* DE_STRUCT */
+        struct { Slice name; Field *fields; u32 nfields; u32 pad; } strct;   /* DE_STRUCT: struct (§4.6) or union (§4.7), per is_union */
     } u;
 } Decl;   /* sizeof = 56, align 8 */
 
@@ -224,9 +225,24 @@ typedef struct { Decl *decls; u32 ndecls; u32 pad; } Program;   /* 16 bytes */
 
 - DE_FN (§6.1): `ret` is NULL for a void function (no `-> R` clause); `params` is a contiguous Param array; `body` is the function's block. Recursion (§6.6) adds no node — it is name resolution.
 - DE_LET (§5): a global. `init` is the constant initializer of §6.3, restricted per §8 here.
-- DE_STRUCT (§4.6, v0.2): a struct declaration. `fields` is a contiguous Field array in declaration order; the checker computes the layout facts (offsets, alignment, size per §4.6) into its own structures — the AST records syntax only. Field types are full Type trees (primitives, pointers, arrays, nested TY_NAMED). Field name uniqueness, recursion and value rules are checker rules; the grammar accepts their shapes.
+- DE_STRUCT (§4.6, v0.2; §4.7, v0.3): a struct (`is_union` = 0) or union (`is_union` = 1) declaration — one kind for both; the flag records the leading keyword, per the `mut`-flag precedent (ST_LET, DE_LET). No DE_UNION kind: `struct_decl` and `union_decl` share the grammar rules `field_list`/`field` (§12.2), the payload is byte-identical, and a duplicate variant would add a case to every consumer switch without adding a fact; the decision is recorded in §7.1 here. `fields` is a contiguous Field array in declaration order (struct fields or union members alike); the checker computes the layout facts into its own structures — offsets, alignment and size per §4.6 for a struct, the union facts of §7.1 here for a union — the AST records syntax only. Field types are full Type trees (primitives, pointers, arrays, nested TY_NAMED). Field name uniqueness, recursion and value rules are checker rules; the grammar accepts their shapes.
 - Program is the parser's single output for one invocation: one flat declaration list in source order across all input files (§2 — one flat namespace). Declaration order carries no meaning; the semantic stage resolves names in two passes (§2).
 - `main` gets no special node: it is an ordinary DE_FN; the entry check (exactly one `fn main() -> i32`, §2) is semantic.
+
+### 7.1 Union declarations (v0.3, syntax.md §4.7)
+
+The union material of §4.7, complete here: union parser and sema work is implementable from this subsection plus the shared entries it reuses — TY_NAMED (§4 here), EX_STRUCT_LIT and EX_FIELD (§5 here) — without re-reading syntax.md.
+
+- Decision — declaration node shape: a union declaration is a DE_STRUCT with the header flag `is_union = 1` (§7 code above); there is no DE_UNION kind and the kind sets stay closed (DeclKind remains DE_FN, DE_LET, DE_STRUCT; Decl stays 56 bytes, §10.3). Recorded rationale: `struct_decl` and `union_decl` share the grammar rules `field_list` and `field` (§12.2), so the syntax payload — a name plus a contiguous Field array — is byte-identical; this doc already fixed one kind plus one keyword-derived u8 flag for exactly this shape of difference (`mut` on ST_LET and DE_LET); a second kind would duplicate the payload member and add a case to every consumer switch without adding a fact, while the flag keeps the variant explicit at each point where struct and union handling diverge (P3 explicitness, P4 token efficiency). The parser writes the flag from the leading keyword — `union` (TK_UNION) sets 1, `struct` (TK_STRUCT) sets 0 — and nothing reads it for DE_FN or DE_LET.
+- Declaration grammar (§4.7, §12.2): `union Name { member: T, member2: T2 }`, top level only, comma-separated, at least one member, no trailing comma, no empty union — the parser rejects those shapes exactly as it rejects them for structs. Members are stored as the same contiguous Field array as struct fields, in declaration order, one arena bump per list: Field is the member's name Slice plus a full Type tree, and §4.7 allows any type as a member type — primitives, bool, pointers, arrays, structs (TY_NAMED), unions (TY_NAMED). Member names are stored as written: a duplicate member name is a checker error, and the union's own name is a flat-namespace name (§2) whose duplicate is a checker error (two passes, §2).
+- Type reference: TY_NAMED, unchanged (§4 here). A union type is named by its identifier wherever a type is written — `let c: Cell`, `param: *Cell`, `field: [4]Cell`, a struct field, a union member, an array element. The node records the written identifier only; which declaration it binds to, struct or union, is resolution — a checker fact in sema's own tables, never an AST field. Identity follows the name, as for structs: two union types are the same type exactly when they have the same name, no aliasing between distinct declarations (§4.7).
+- Initializer: EX_STRUCT_LIT + FieldInit, unchanged (§5 here). The grammar has one `{ ... }` literal rule (`struct_literal`, §12.2) and the position's expected type decides the reading (§12.3): a union literal is an EX_STRUCT_LIT in a union-typed position with exactly one FieldInit entry — the member's name Slice and a value expression of exactly the member's type (literal fit per §8.6 is a checker rule). Entries are stored as written, not as enforced: ninits 0 and ninits above 1 parse and are rejected by the checker with its count message, the empty form exactly as in the struct reading; an unknown member name and a wrong member value type are checker errors. A union literal is allowed only in a union-typed initializer position — the initializer of a union-typed binding (local ST_LET.init or global DE_LET.init), an element of an array literal of union type (§10), and the entry value of a union-typed field or member within an enclosing literal; any other position is the checker's "union literal outside a union-typed initializer" rejection. The parser builds the node wherever the grammar allows a primary, the same `{`-starts-no-other-expression reasoning as for structs (§12.3).
+- Global initializers (§6.3, §8 here): a union global's DE_LET.init is an EX_STRUCT_LIT with exactly one entry whose value is a constant initializer — the const subset is unchanged, no new const forms; the image holds the member's bytes at offset 0 and 0 for every remaining byte of the union's size, no runtime initialization pass (§4.7).
+- Member access: EX_FIELD, unchanged (§5 here). `c.m` on a union-typed expression and `(*p).m` through a pointer build the same node shape as struct field access; chains compose with field access and indexing in both directions (`n.u.num`, `c.halves[i]`, `u.s.f`). Member assignment `c.m = expr;` is ST_ASSIGN over the same EX_FIELD target shape as struct fields (§6 here), storing the member's type at the union's address, `mut` binding or pointer only. The checker resolves the selector against the union's member table and reports unknown-member errors at the node span; member syntax on a non-union expression and `.m` on a union pointer without an explicit dereference are checker rejections the grammar accepts.
+- Layout facts sema must record (per resolved union declaration, into sema's own structures — the AST records none of them, §1): for every member, the resolved type with its size and alignment under the struct field rule (§4.6) — 1/2/4/8 by primitive width (bool 1), 8 for pointers and for composites (struct-typed, union-typed and array-of-composite members). Every member's offset is 0: all members overlap on the union's first byte, so there is no per-member offset table to compute, and `&c.m` is `*T` at offset 0 — the same address for every member. The union's alignment is the maximum member alignment; the union's size is the largest member size rounded up to that alignment; the bytes from the largest member's end to the union's end are padding, written 0 and never read. Example (§4.7): `union V { a: [3]u8, b: u16 }` — member sizes 3 and 2 at offsets 0 and 0, alignment max(1, 2) = 2, size 3 rounded up to 2 = 4, byte 3 padding; the initializer's defined effect covers the whole storage (member bytes at offset 0, 0 for the rest, locals and image alike — §4.7, §11.2), and codegen writes the full size from these facts.
+- Recursion and copies (checker, over structs and unions as one graph): a union must not contain itself through value members, directly or indirectly — every chain of value fields and members through structs and unions alike must reach a primitive, a pointer or an array of those; a recursive value chain is a compile error. Pointers to the union itself, to structs and to other unions are fine, as are declaration order and mutual references (two-pass resolution, §2). Unions are storage, not values: whole-union assignment, argument passing and return are compile errors, the same rejections as for structs (§4.6) — no node or field is involved, the checker rejects at the construct.
+- No discrimination (§4.7): there is no tag, no checking and no "current member", and sema records nothing of that kind — reading any member is defined and loads the bytes at the member's position with the member's type (a bool member applies the §4.2 raw-byte rules). Which member is meaningful is the program's own tag stored beside the union, fully explicit; nothing in the AST, sema or codegen tracks it.
+- Rejected programs (§4.7), by class and stage: declaration — an empty union and a trailing comma (parser), a duplicate union name in the flat namespace, a duplicate member name, a recursive value chain (checker); literal — zero members, two or more members, an unknown member name, a member value of the wrong type, a union literal outside a union-typed initializer (parser builds, checker rejects); access and copy — an unknown member in access or assignment, member syntax on a non-union expression, `.m` on a union pointer without an explicit dereference, whole-union assignment, argument passing or return (checker).
 
 ## 8. Constant initializer subset
 
@@ -237,28 +253,29 @@ typedef struct { Decl *decls; u32 ndecls; u32 pad; } Program;   /* 16 bytes */
 - EX_BINARY with B_ADD, B_SUB, B_MUL, B_DIV, B_MOD, B_SHL, B_SHR, B_AND, B_XOR, B_OR
 - EX_CAST
 - EX_ARRAY_LIT, nested (`const_initializer = const_expression | const_array`), which is how `[2][3]u8` globals are built
-- EX_STRUCT_LIT, nested (`const_struct` in the grammar), which is how struct globals are built: every entry value is itself a constant initializer
+- EX_STRUCT_LIT, nested (`const_struct` in the grammar), which is how struct globals are built (every entry value is itself a constant initializer) and union globals (§4.7): exactly one entry, the named member, whose value is itself a constant initializer
 
-No EX_IDENT, EX_CALL, EX_INDEX, EX_FIELD, U_DEREF or U_ADDR node can appear in const position; the parser rejects them there. These are the ordinary expression nodes — no separate const-node family exists. Local `let` initializers (ST_LET.init) are unrestricted expressions (§5), including EX_ARRAY_LIT for array-typed bindings (§10) and EX_STRUCT_LIT for struct-typed bindings (§4.6). Compile-time evaluation of the subset (unbounded integers, per-`as` narrowing, fit check) is semantic work over these nodes.
+No EX_IDENT, EX_CALL, EX_INDEX, EX_FIELD, U_DEREF or U_ADDR node can appear in const position; the parser rejects them there. These are the ordinary expression nodes — no separate const-node family exists. Local `let` initializers (ST_LET.init) are unrestricted expressions (§5), including EX_ARRAY_LIT for array-typed bindings (§10) and EX_STRUCT_LIT for struct-typed (§4.6) and union-typed (§4.7) bindings. Compile-time evaluation of the subset (unbounded integers, per-`as` narrowing, fit check) is semantic work over these nodes.
 
 ## 9. Coverage: docs/syntax.md to token and node kinds
 
-Every construct of the locked syntax v0.1, section by section; no gaps, nothing extra.
+Every construct of docs/syntax.md v0.3, section by section; no gaps, nothing extra.
 
 | syntax.md | representation |
 |---|---|
 | §2 program, one flat namespace, entry `fn main() -> i32` | Program; DE_FN / DE_LET; the entry rule is a semantic check, no node |
 | §3.1 whitespace and `//` comments | dropped by the lexer: no token, no node |
 | §3.2 identifiers | TK_IDENT with a name Slice; EX_IDENT for reads; name fields in Param, Field, ST_LET, DE_FN, DE_LET, DE_STRUCT, ST_CALL, EX_FIELD |
-| §3.3 reserved words (13 keywords + 9 type names) | 22 dedicated TokenKinds (§3.1 here) |
+| §3.3 reserved words (14 keywords + 9 type names) | 23 dedicated TokenKinds (§3.1 here) |
 | §3.4 integer literals, decimal/hex/binary | TK_INT_LIT, then EX_INT_LIT (u64 + overflow flag); radix not stored |
 | §3.5 the 30 symbols | 30 dedicated TokenKinds |
 | §3.6 maximal munch, reserved-word precedence | lexer behavior; no layout trace |
 | §4.1 eight integer types, §4.2 bool | TY_PRIM with the 9 PrimKinds |
 | §4.3 pointer `*T` | TY_PTR |
 | §4.4 fixed-size array `[N]T`, N >= 1 | TY_ARRAY (u64 len + overflow flag; `N >= 1` is a checker rule) |
-| §4.5 nothing else beyond §4.6 (no usize, floats, char, strings) | kind sets closed; no such kinds exist |
+| §4.5 nothing else beyond §4.6 and §4.7 (no usize, floats, char, strings) | kind sets closed; no such kinds exist |
 | §4.6 struct: declaration, named type, field access, literal | DE_STRUCT + Field; TY_NAMED; EX_FIELD; EX_STRUCT_LIT + FieldInit; layout facts are semantic, no AST fields |
+| §4.7 union: declaration, named type, member access, literal | DE_STRUCT with is_union (§7.1 here); TY_NAMED; EX_FIELD; EX_STRUCT_LIT + FieldInit; layout facts are semantic, no AST fields |
 | §5 let / let mut / globals / mandatory initializer / no shadowing | ST_LET and DE_LET (mut flag, name, type, init); scoping and name uniqueness are semantic |
 | §6.1 function definition, params, optional `-> R` | DE_FN + Param array; ret NULL = void |
 | §6.2 `return expr;` / `return;` / structural termination | ST_RETURN (value NULL = `return;`); termination is a semantic check over Block/Stmt |
@@ -280,13 +297,13 @@ Every construct of the locked syntax v0.1, section by section; no gaps, nothing 
 | §9 pointers: deref, address-of, no arithmetic | U_DEREF, U_ADDR, TY_PTR; no other pointer forms |
 | §10 arrays: literal, indexing, no decay, no `.len` | EX_ARRAY_LIT, EX_INDEX, TY_ARRAY; no length or decay nodes |
 | §11 zero implicit behavior | checker guarantees; no AST fields |
-| §12.1 lexical grammar | the TokenKind table (§3.1): 13 + 9 + TK_IDENT + TK_INT_LIT + 30 + TK_EOF = 55 |
+| §12.1 lexical grammar | the TokenKind table (§3.1): 14 + 9 + TK_IDENT + TK_INT_LIT + 30 + TK_EOF = 56 |
 | §12.2 `program`, `top_level_item` | Program; DE_FN / DE_LET / DE_STRUCT |
 | §12.2 `function_definition`, `parameter_list`, `parameter`, `return_clause` | DE_FN, Param array, ret NULL or Type |
 | §12.2 `global_let`, `const_initializer`, `const_array` | DE_LET with the §8 subset (nested EX_ARRAY_LIT) |
-| §12.2 `struct_decl`, `field_list`, `field` | DE_STRUCT + Field array (§7 here) |
+| §12.2 `struct_decl`, `union_decl`, `field_list`, `field` | DE_STRUCT + Field array, `is_union` selects the struct (§4.6) or union (§4.7) reading (§7, §7.1 here) |
 | §12.2 `named_type` | TY_NAMED (§4 here) |
-| §12.2 `struct_literal`, `field_init` | EX_STRUCT_LIT + FieldInit (§5 here) |
+| §12.2 `struct_literal`, `field_init` | EX_STRUCT_LIT + FieldInit (§5 here; also the union literal, §4.7) |
 | §12.2 `field_suffix` | EX_FIELD (§5 here) |
 | §12.2 `block`, the 8 statement rules, `argument_list` | Block; the 8 StmtKinds; args slices |
 | §12.2 `lvalue`, `lvalue_base`, `index_suffix`, `field_suffix` | ST_ASSIGN.target restriction (§6 here); parens transparent |
@@ -298,7 +315,7 @@ Every construct of the locked syntax v0.1, section by section; no gaps, nothing 
 | §12.3 parser notes | reflected here: lvalue restriction, const subset, position-decided `*` and type parsing |
 | §13 out of scope | no kinds; all sets closed |
 | §14 rationale | no nodes |
-| §15 annotated example | expressible entirely with the kinds above (v0.2 adds the struct material of §4.6 here); used as the layout walkthrough test case |
+| §15 annotated example | expressible entirely with the kinds above (v0.2 adds the struct material of §4.6, v0.3 the union material of §4.7 here); used as the layout walkthrough test case |
 
 ## 10. Memory model
 

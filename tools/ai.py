@@ -2,7 +2,9 @@
 """Run from anywhere: python tools/ai.py <command>
 
   next             decide the next step and prepare archive(s) for the AI (use this)
-  done             after the patch is applied: run AI_CONTEXT/test.cmd, then archive the cycle
+  done [--commit]  after the wave's patch is applied: run AI_CONTEXT/test.cmd and the tasks' Check: lines,
+                   then archive the wave (--commit also makes a git commit)
+  replan           drop the unfinished waves back into the backlog and plan again
   index            rebuild AI_CONTEXT/INDEX.md
   check [patch]    git apply --check for a patch
 """
@@ -21,6 +23,7 @@ SKIP_FILES = {".gitignore"}
 MAX_BYTES = 200_000
 CHUNK_KB = 300
 BUDGET_KB = 100
+MAX_WAVES, MAX_PER_WAVE, MAX_TASKS = 3, 5, 10
 rel = lambda p: Path(p).relative_to(ROOT).as_posix()
 
 
@@ -92,34 +95,73 @@ def counter():
     return int(COUNTER.read_text().strip()) if COUNTER.exists() else 0
 
 
-def parse_tasks():
+def _paths(part, key):
+    fm = re.search(rf"(?m)^{key}:\s*(.*)$", part)
+    out, new = [], []
+    for f in (fm.group(1).split(",") if fm else []):
+        is_new = "(new)" in f
+        f = re.sub(r"\(new\)", "", f).strip()
+        if f and f != "-":
+            out.append(f)
+            if is_new:
+                new.append(f)
+    return out, new
+
+
+def read_plan():
+    """TASKS.md = '# Wave N' sections of '## T<id> title' tasks, then '## Backlog'. No wave heading = wave 1."""
     text = TASKS.read_text(encoding="utf-8")
-    tasks = {}
-    for part in re.split(r"(?m)^(?=## )", text):
-        m = re.match(r"## (T\d+)[ \t]*(.*)", part)
-        if not m:
+    items, backlog, wave = [], "", 1
+    for part in re.split(r"(?m)^(?=#{1,2} )", text):
+        m = re.match(r"# Wave (\d+)", part)
+        if m:
+            wave = int(m.group(1))
             continue
-        def paths(key):
-            fm = re.search(rf"(?m)^{key}:\s*(.*)$", part)
-            out = []
-            for f in (fm.group(1).split(",") if fm else []):
-                f = re.sub(r"\(new\)", "", f).strip()
-                if f and f != "-":
-                    out.append(f)
-            return out
-        tasks[m.group(1)] = {"title": m.group(2).strip(), "text": part.strip() + "\n",
-                             "files": paths("Files"), "read": paths("Read")}
-    if not tasks:
+        m = re.match(r"## (T\d+)[ \t]*(.*)", part)
+        if m:
+            files, new = _paths(part, "Files")
+            read, _ = _paths(part, "Read")
+            cm = re.search(r"(?m)^Check:[ \t]*(.*)$", part)
+            check = cm.group(1).strip() if cm and cm.group(1).strip() != "-" else ""
+            items.append({"id": m.group(1), "title": m.group(2).strip(), "text": part.strip() + "\n",
+                          "files": files, "read": read, "new": new, "wave": wave, "check": check})
+        elif re.match(r"## Backlog", part):
+            backlog = part.strip()
+    if not items:
         sys.exit("AI_CONTEXT/TASKS.md has no '## T<number> title' sections")
-    return tasks
+    return items, backlog
 
 
-def make_zip(name, role, files=(), meta="", extra=None, patches=False):
+def parse_tasks():
+    """Tasks of the current wave (the first wave that is not finished)."""
+    items, _ = read_plan()
+    w = min(i["wave"] for i in items)
+    return {i["id"]: i for i in items if i["wave"] == w}
+
+
+def print_overview():
+    items, _ = read_plan()
+    waves = sorted({i["wave"] for i in items})
+    parts = []
+    for k, w in enumerate(waves):
+        ids = ", ".join(i["id"] for i in items if i["wave"] == w)
+        parts.append(("NOW " if k == 0 else "later ") + f"wave {w} of {waves[-1]}: {ids}"
+                     + (" (parallel)" if sum(1 for i in items if i["wave"] == w) > 1 else ""))
+    print("Plan: " + "; ".join(parts))
+
+
+def wave_text(tasks):
+    return "".join(v["text"] + "\n" for v in tasks.values())
+
+
+def make_zip(name, role, files=(), meta="", extra=None, patches=False, patch_list=(), index_text=None):
     OUT.mkdir(exist_ok=True)
     zp = OUT / f"{name}.zip"
     with zipfile.ZipFile(zp, "w", zipfile.ZIP_DEFLATED) as z:
         for f in ("README.md", "PROJECT.md", "INDEX.md", "BACKLOG.md"):
-            if (CTX / f).exists():
+            if f == "INDEX.md" and index_text is not None:
+                z.writestr("AI_CONTEXT/INDEX.md", index_text)
+            elif (CTX / f).exists():
                 z.write(CTX / f, f"AI_CONTEXT/{f}")
         if LOG.exists():
             tail = "\n".join(LOG.read_text(encoding="utf-8").splitlines()[-40:]) + "\n"
@@ -134,6 +176,8 @@ def make_zip(name, role, files=(), meta="", extra=None, patches=False):
         if patches:
             for pf in sorted(PATCHES.glob("T*.patch"), key=num_key):
                 z.write(pf, f"AI_CONTEXT/patches/{pf.name}")
+        for pf, arc in patch_list:
+            z.write(pf, arc)
     print(f"  created {rel(zp)} ({zp.stat().st_size // 1024} KB)")
 
 
@@ -147,8 +191,19 @@ def do_check(pf):
     return ok
 
 
+def already_applied(pf):
+    r = subprocess.run(["git", "apply", "--check", "--reverse", "--recount", str(pf)], cwd=ROOT,
+                       capture_output=True, text=True)
+    return r.returncode == 0
+
+
 def show_apply(pfs):
     print("Patch(es) ready to apply:")
+    done_already = [p for p in pfs if already_applied(p)]
+    if len(done_already) == len(pfs):
+        for p in pfs:
+            print(f"  {rel(p)}: already applied")
+        return True
     oks = [do_check(p) for p in pfs]
     if all(oks):
         for p in pfs:
@@ -184,22 +239,38 @@ def pack_summarize(missing):
 
 
 def pack_plan():
-    meta = f"Next task id: T{counter() + 1}\nTask budget: {BUDGET_KB} KB of Files plus Read per task (sizes are in INDEX.md)\n"
+    meta = (f"Next task id: T{counter() + 1}\nTask budget: {BUDGET_KB} KB of Files plus Read per task (sizes are in INDEX.md)\n"
+            f"Planning horizon: at most {MAX_WAVES} waves, {MAX_PER_WAVE} tasks per wave, {MAX_TASKS} tasks in total\n")
     print("Planning:")
     make_zip("plan", "plan", (), meta)
     print("Upload the zip, message: Follow PROMPT.md. Answer its questions. Save the plan as AI_CONTEXT/TASKS.md, then run next.")
 
 
+def worker_index(ctx):
+    keep, out = set(ctx), []
+    for line in (CTX / "INDEX.md").read_text(encoding="utf-8").splitlines():
+        if not line.strip() or line.startswith("#"):
+            out.append(line)
+            continue
+        out.append(line if line.split(" | ")[0] in keep else " | ".join(line.split(" | ")[:2]))
+    out.insert(1, "# Rows without a summary are files that are NOT in this archive (name them if you need them).")
+    return "\n".join(out) + "\n"
+
+
 def pack_tasks(tasks, pending):
-    print(f"{len(pending)} task(s) to do, each in a separate chat (can run in parallel):")
+    print_overview()
+    print(f"{len(pending)} task(s) of the current wave" + (", each in a separate chat (can run in parallel):" if len(pending) > 1 else ":"))
     for t in pending:
         meta = (f"Task id: {t}\nOutput patch file: {t}.patch\n"
                 f"Summaries file to create: AI_CONTEXT/summaries/{t}.txt\n")
         ctx = list(dict.fromkeys(tasks[t]["files"] + tasks[t]["read"]))
         for f in ctx:
-            if not (ROOT / f).is_file() and f not in tasks[t]["files"]:
-                print(f"    WARNING: Read file not found: {f}")
-        make_zip(t, "work", ctx, meta, {"TASK.md": tasks[t]["text"]})
+            if not (ROOT / f).is_file() and f not in tasks[t]["new"]:
+                print(f"    WARNING: {f} does not exist (the plan may be stale; see: python tools/ai.py replan)")
+        for f in tasks[t]["new"]:
+            if (ROOT / f).is_file():
+                print(f"    WARNING: {f} is marked (new) but already exists (stale plan? python tools/ai.py replan)")
+        make_zip(t, "work", ctx, meta, {"TASK.md": tasks[t]["text"]}, index_text=worker_index(ctx))
         kb = sum((ROOT / f).stat().st_size for f in ctx if (ROOT / f).is_file()) // 1024
         big = f"  [LARGE: {kb} KB, budget {BUDGET_KB}; consider splitting or trimming Read]" if kb > BUDGET_KB else f"  [{kb} KB]"
         print(f"    {t}: {tasks[t]['title']}{big}  ->  save patch as AI_CONTEXT/patches/{t}.patch")
@@ -233,9 +304,74 @@ def auto_merge(tasks):
 def pack_merge(tasks):
     files = sorted({f for t in tasks.values() for f in t["files"]})
     meta = "Output patch file: merged.patch\n"
-    print("All task patches are ready. Integration:")
-    make_zip("merge", "merge", files, meta, {"TASKS.md": TASKS.read_text(encoding="utf-8")}, patches=True)
+    print("All task patches of the wave are ready. Integration:")
+    make_zip("merge", "merge", files, meta, {"TASKS.md": wave_text(tasks)}, patches=True)
     print("Upload the zip to a new chat, message: Follow PROMPT.md. Save the patch as AI_CONTEXT/patches/merged.patch, then run next.")
+
+
+def validate_plan():
+    """Returns (errors, warnings) for AI_CONTEXT/TASKS.md."""
+    items, _ = read_plan()
+    errors, warns = [], []
+    ids = [i["id"] for i in items]
+    for d in {x for x in ids if ids.count(x) > 1}:
+        errors.append(f"task id {d} appears more than once")
+    waves = sorted({i["wave"] for i in items})
+    if len(waves) > MAX_WAVES or len(items) > MAX_TASKS:
+        warns.append(f"plan is long ({len(waves)} waves, {len(items)} tasks; limits {MAX_WAVES}/{MAX_TASKS}): it may go stale")
+    created = set()
+    for k, w in enumerate(waves):
+        cur = [i for i in items if i["wave"] == w]
+        if len(cur) > MAX_PER_WAVE:
+            warns.append(f"wave {w} has {len(cur)} tasks (limit {MAX_PER_WAVE})")
+        for i in cur:
+            if not i["files"]:
+                errors.append(f"{i['id']} has no Files")
+            if not re.search(r"(?m)^Do:", i["text"]):
+                errors.append(f"{i['id']} has no Do")
+            for f in i["files"] + i["read"]:
+                if f.startswith("AI_CONTEXT/"):
+                    errors.append(f"{i['id']} lists {f}: AI_CONTEXT files are not task files")
+            for f in i["files"] + i["read"]:
+                if f.startswith("AI_CONTEXT/"):
+                    continue
+                if not (ROOT / f).is_file() and f not in created and f not in i["new"]:
+                    errors.append(f"{i['id']} uses {f}, which does not exist and is not created by an earlier wave")
+            if k == 0:
+                for f in i["new"]:
+                    if (ROOT / f).is_file():
+                        errors.append(f"{i['id']} marks {f} as (new) but it already exists")
+            kb = sum((ROOT / f).stat().st_size for f in set(i["files"] + i["read"]) if (ROOT / f).is_file()) // 1024
+            if kb > BUDGET_KB:
+                warns.append(f"{i['id']} needs {kb} KB of Files+Read (budget {BUDGET_KB})")
+        for a in range(len(cur)):
+            for b in range(len(cur)):
+                if a == b:
+                    continue
+                x, y = cur[a], cur[b]
+                if a < b:
+                    for f in set(x["files"]) & set(y["files"]):
+                        errors.append(f"{x['id']} and {y['id']} (wave {w}) both change {f}: not parallel")
+                for f in set(x["read"]) & set(y["files"]):
+                    errors.append(f"{x['id']} reads {f}, which {y['id']} changes in the same wave: put {x['id']} in a later wave")
+        for i in cur:
+            created |= set(i["new"])
+    return errors, warns
+
+
+def validate_patches(tasks):
+    problems = []
+    for t, v in tasks.items():
+        pf = PATCHES / f"{t}.patch"
+        if not pf.exists() or already_applied(pf):
+            continue
+        extra = touched(pf) - set(v["files"]) - {f"AI_CONTEXT/summaries/{t}.txt"}
+        if extra:
+            problems.append(f"{t}.patch changes files outside the task's Files: {', '.join(sorted(extra))}")
+        r = subprocess.run(["git", "apply", "--check", "--recount", str(pf)], cwd=ROOT, capture_output=True, text=True)
+        if r.returncode != 0:
+            problems.append(f"{t}.patch does not apply: " + (r.stderr or r.stdout).strip().splitlines()[0])
+    return problems
 
 
 def cmd_next():
@@ -260,7 +396,23 @@ def cmd_next():
         sp.unlink()
     if not TASKS.exists():
         return pack_plan()
+    errors, warns = validate_plan()
+    for w in warns:
+        print("warning:", w)
+    if errors:
+        print("The plan in AI_CONTEXT/TASKS.md has problems:")
+        for e in errors:
+            print("  -", e)
+        print("Send these lines to the planner chat and ask for a corrected TASKS.md (or fix the file by hand), then run next.")
+        return
     tasks = parse_tasks()
+    problems = validate_patches(tasks)
+    if problems:
+        print("Problems with saved patches:")
+        for q in problems:
+            print("  -", q)
+        print("Send the problem and the patch back to that task's chat. If the extra file is intended, add it to the task's Files line in TASKS.md.")
+        return
     pending = [t for t in tasks if not (PATCHES / f"{t}.patch").exists()]
     if pending:
         return pack_tasks(tasks, pending)
@@ -274,49 +426,151 @@ def cmd_next():
                 print(f"Automatic merge not possible ({why}).")
                 return pack_merge(tasks)
     if show_apply([final]):
-        print("After it is applied and tested: python tools/ai.py done")
+        print("When the patch is applied: python tools/ai.py done")
 
 
-def run_tests():
+def pack_fix(failures):
+    tasks = parse_tasks()
+    pfiles = set(project_files())
+    alltext = "\n".join(f["output"] for f in failures)
+    mentioned = sorted({t for t in re.findall(r"[A-Za-z0-9_./+-]+", alltext) if t in pfiles})
+    ids = sorted(tasks, key=lambda x: int(x[1:]))
+    changed = {}
+    for t in ids:
+        pf = PATCHES / f"{t}.patch"
+        changed[t] = touched(pf) if pf.exists() else set(tasks[t]["files"])
+    suspects = {f: [t for t in ids if f in changed[t]] for f in mentioned}
+    owners = sorted({f["task"] for f in failures if f["task"]}, key=lambda x: int(x[1:]))
+    sus_tasks = sorted({t for ts in suspects.values() for t in ts} | set(owners), key=lambda x: int(x[1:]))
+    cycle = sorted({f for t in tasks.values() for f in t["files"] if (ROOT / f).is_file()})
+    owner_files = sorted({f for t in owners for f in tasks[t]["files"] if (ROOT / f).is_file()})
+    kb = lambda fl: sum((ROOT / f).stat().st_size for f in fl) // 1024
+    files = set(mentioned)
+    if kb(cycle) <= BUDGET_KB:
+        files |= set(cycle)
+    elif owner_files and kb(owner_files) <= BUDGET_KB:
+        files |= set(owner_files)
+    files = sorted(files)
+    omitted = [f for f in cycle if f not in files]
+    mx = int(ids[-1][1:])
+    n = len(list(SUMS.glob(f"T{mx}-fix*.txt"))) + 1
+    meta = (f"Task: fix failures found after applying the patches of this cycle ({', '.join(ids)})\n"
+            + "".join(f"Failed: {f['label']}: {f['cmd']} (exit {f['rc']})\n" for f in failures)
+            + "Details in TEST_OUTPUT.txt. A 'check Tn' is the acceptance command of task Tn; fix the code, change the check only if it is wrong.\n"
+            + "Files named in the output and the tasks that changed them: "
+            + ("; ".join(f"{f} <- {', '.join(ts) or 'no task of this cycle'}" for f, ts in suspects.items()) or "none found")
+            + (f"\nFiles changed in this cycle but not included (too large, ask for them by path if needed): {', '.join(omitted)}" if omitted else "")
+            + "\nOutput patch file: fix.patch (against the current state: the cycle's patches are already applied)\n"
+            f"Summaries file (only if the role of a file changed): AI_CONTEXT/summaries/T{mx}-fix{n}.txt\n")
+    plist = []
+    for t in (sus_tasks or ids):
+        pf = PATCHES / f"{t}.patch"
+        if pf.exists():
+            plist.append((pf, f"AI_CONTEXT/patches/{t}.patch"))
+    if not plist and (PATCHES / "merged.patch").exists():
+        plist.append((PATCHES / "merged.patch", "AI_CONTEXT/patches/merged.patch"))
+    if (PATCHES / "fix.patch").exists():
+        plist.append((PATCHES / "fix.patch", "AI_CONTEXT/patches/previous-fix.patch"))
+    text = "".join(f"$ {f['cmd']}   [{f['label']}, exit {f['rc']}]\n" + "\n".join(f["output"].splitlines()[-200:]) + "\n\n"
+                   for f in failures)
+    print("Fix archive:")
+    for f, ts in suspects.items():
+        print(f"  {f}  <- {', '.join(ts) if ts else 'not changed by this cycle'}")
+    for o in owners:
+        print(f"  check of {o} failed")
+    make_zip("fix", "fix", files, meta, {"TEST_OUTPUT.txt": text, "TASKS.md": wave_text(tasks)}, patch_list=plist)
+    if kb(files) > BUDGET_KB:
+        print(f"  [LARGE: {kb(files)} KB of files]")
+    print("Upload _packs/fix.zip to a new chat, message: Follow PROMPT.md. Save the patch as AI_CONTEXT/patches/fix.patch,")
+    print("apply it (git apply --recount AI_CONTEXT/patches/fix.patch), then run: python tools/ai.py done")
+
+
+def run_checks(tasks):
+    """AI_CONTEXT/test.cmd plus the Check: command of every task of the wave. Returns the failures."""
+    jobs = []
     tc = CTX / "test.cmd"
-    if not tc.exists() or not tc.read_text(encoding="utf-8").strip():
-        print("No AI_CONTEXT/test.cmd: tests not run.")
-        return True
-    cmd = tc.read_text(encoding="utf-8").strip()
-    print(f"Running tests: {cmd}")
-    r = subprocess.run(cmd, shell=True, cwd=ROOT, capture_output=True, text=True)
-    if r.returncode == 0:
-        print("Tests passed.")
-        return True
-    out = (r.stdout + r.stderr).strip().splitlines()[-40:]
-    print("\n".join(out))
-    print(f"TESTS FAILED (exit {r.returncode}). Cycle not archived. Send this output and the relevant files to a chat,")
-    print("apply its fix, then run done again (or: python tools/ai.py done --skip-tests).")
-    return False
+    if tc.exists() and tc.read_text(encoding="utf-8").strip():
+        jobs.append(("tests", tc.read_text(encoding="utf-8").strip(), None))
+    jobs += [(f"check {t}", v["check"], t) for t, v in tasks.items() if v["check"]]
+    if not jobs:
+        print("No AI_CONTEXT/test.cmd and no Check: lines: nothing to run.")
+    failures = []
+    for label, cmd, t in jobs:
+        print(f"Running {label}: {cmd}")
+        r = subprocess.run(cmd, shell=True, cwd=ROOT, capture_output=True, text=True)
+        if r.returncode == 0:
+            print("  passed")
+            continue
+        out = (r.stdout + r.stderr).strip()
+        print("  FAILED (exit %d):" % r.returncode)
+        print("    " + "\n    ".join(out.splitlines()[-15:]))
+        failures.append({"label": label, "cmd": cmd, "rc": r.returncode, "output": out, "task": t})
+    return failures
 
 
-def cmd_done(skip_tests=False):
+def cmd_done(skip_tests=False, commit=False):
     if not TASKS.exists():
         sys.exit("nothing to finish (no AI_CONTEXT/TASKS.md)")
-    if not skip_tests and not run_tests():
-        sys.exit(1)
-    tasks = parse_tasks()
-    text = TASKS.read_text(encoding="utf-8")
-    ids = sorted(int(t[1:]) for t in tasks)
+    if not skip_tests:
+        failures = run_checks(parse_tasks())
+        if failures:
+            print("Cycle not archived.")
+            pack_fix(failures)
+            print("(to skip the checks: python tools/ai.py done --skip-tests)")
+            sys.exit(1)
+    items, backlog = read_plan()
+    w = min(i["wave"] for i in items)
+    cur = [i for i in items if i["wave"] == w]
+    rest = [i for i in items if i["wave"] != w]
+    ids = sorted(int(i["id"][1:]) for i in cur)
     dest = HIST / f"T{ids[0]}-T{ids[-1]}"
     dest.mkdir(parents=True, exist_ok=True)
-    shutil.move(str(TASKS), dest / "TASKS.md")
+    (dest / "TASKS.md").write_text("".join(i["text"] + "\n" for i in cur), encoding="utf-8")
     for pf in PATCHES.glob("*.patch"):
         pf.unlink()  # the applied changes live in your git commit
     with LOG.open("a", encoding="utf-8") as f:
-        for t, v in tasks.items():
-            f.write(f"{t} {v['title']}\n")
-    m = re.search(r"(?ms)^## Backlog[ \t]*\n(.*)$", text)
-    if m and m.group(1).strip():
-        BACKLOG.write_text(m.group(1).strip() + "\n", encoding="utf-8")
+        for i in cur:
+            f.write(f"{i['id']} {i['title']}\n")
+    if rest:
+        out = []
+        for wv in sorted({i["wave"] for i in rest}):
+            out.append(f"# Wave {wv}\n")
+            out += [i["text"] for i in rest if i["wave"] == wv]
+        if backlog:
+            out.append(backlog + "\n")
+        TASKS.write_text("\n".join(out), encoding="utf-8")
+    else:
+        TASKS.unlink()
+        body = re.sub(r"^## Backlog[ \t]*\n", "", backlog).strip()
+        if body:
+            BACKLOG.write_text(body + "\n", encoding="utf-8")
     COUNTER.write_text(str(max(counter(), ids[-1])), encoding="utf-8")
     cmd_index()
-    print(f"Cycle archived to {rel(dest)}. Run: python tools/ai.py next")
+    print(f"Wave archived to {rel(dest)}." + (f" {len({i['wave'] for i in rest})} planned wave(s) left." if rest else " Plan finished."))
+    if commit:
+        msg = f"Wave {w}: " + "; ".join(f"{i['id']} {i['title']}" for i in cur)
+        r = subprocess.run("git add -A && git commit -q -m " + subprocess.list2cmdline([msg]), shell=True, cwd=ROOT,
+                           capture_output=True, text=True)
+        print("Committed: " + msg if r.returncode == 0 else "git commit failed: " + (r.stderr or r.stdout).strip())
+    print("Run: python tools/ai.py next")
+
+
+def cmd_replan():
+    if not TASKS.exists():
+        sys.exit("no plan (AI_CONTEXT/TASKS.md)")
+    items, backlog = read_plan()
+    w = min(i["wave"] for i in items)
+    if any((PATCHES / f"{i['id']}.patch").exists() for i in items if i["wave"] == w):
+        sys.exit("patches of the current wave exist: finish it with done first (or delete them by hand)")
+    lines = []
+    for i in items:
+        d = re.search(r"(?ms)^Do:\s*(.*)", i["text"])
+        lines.append(f"{i['title']} (was planned as {i['id']}): " + (d.group(1).strip().replace("\n", " ")[:200] if d else ""))
+    body = re.sub(r"^## Backlog[ \t]*\n", "", backlog).strip()
+    old = BACKLOG.read_text(encoding="utf-8").strip() if BACKLOG.exists() else ""
+    BACKLOG.write_text("\n".join(lines + [body or old]).strip() + "\n", encoding="utf-8")
+    TASKS.unlink()
+    print(f"{len(items)} unfinished task(s) moved to BACKLOG.md. Run: python tools/ai.py next (it will plan again)")
 
 
 if __name__ == "__main__":
@@ -326,7 +580,9 @@ if __name__ == "__main__":
     if a[0] == "next":
         cmd_next()
     elif a[0] == "done":
-        cmd_done("--skip-tests" in a)
+        cmd_done("--skip-tests" in a, "--commit" in a)
+    elif a[0] == "replan":
+        cmd_replan()
     elif a[0] == "index":
         print(f"{len(cmd_index())} file(s) without summary")
         for p in lint_summaries():

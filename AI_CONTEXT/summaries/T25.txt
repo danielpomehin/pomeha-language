@@ -1,0 +1,3 @@
+src/lexer.h | Stage 1 interface: TK_UNION in the fixed keyword order; TokenKind numbers 56; static assert TK_EOF == 55.
+src/lexer.c | Stage 1 lexer: 23 reserved words including union per syntax.md v0.3 §3, exact match before identifier classification, sticky first-error stop.
+tests/test_lexer.c | Host lexer unit tests: 14-keyword test, union exact-match and declaration cases, smoke source covering all 56 kinds, EOF span.

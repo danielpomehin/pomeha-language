@@ -1,0 +1,1 @@
+src/codegen.c | Stage 4 x86_64 emitter: struct and union views (members at offset 0), cg_union_size/align layout helpers, zero-then-store literals, width-store access.

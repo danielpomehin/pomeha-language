@@ -1,8 +1,8 @@
 /* parser.c — pomeha stage 2: token stream -> syntax tree (architecture.md
-   §1–§2). Implements the full v0.2 grammar of docs/syntax.md §12.2 as plain
+   §1–§2). Implements the full v0.3 grammar of docs/syntax.md §12.2 as plain
    recursive descent (§12.3: each rule maps to one function; the §8.1 ladder
    is encoded by nesting EX_BINARY with op tags). Builds the docs/ast.md
-   (T6, revised by T21) node layouts in the static AST arena.
+   (T6, revised by T21 and T26) node layouts in the static AST arena.
 
    Memory: every sibling list is one arena bump (ast.md §5, §1). Counts are
    known before each list is allocated: parameters, arguments and elements
@@ -58,7 +58,8 @@ void arena_reset(Arena *a)
 static const char * const TOK_NAME[TK_EOF + 1] = {
     /* keywords */
     "'as'", "'break'", "'continue'", "'else'", "'false'", "'fn'",
-    "'if'", "'let'", "'mut'", "'return'", "'struct'", "'true'", "'while'",
+    "'if'", "'let'", "'mut'", "'return'", "'struct'", "'true'", "'union'",
+    "'while'",
     /* primitive type names */
     "'bool'", "'i8'", "'i16'", "'i32'", "'i64'",
     "'u8'", "'u16'", "'u32'", "'u64'",
@@ -252,11 +253,12 @@ static void stmt_fill(Stmt *s, u8 kind, u8 mut, Span span)
     s->span = span;
 }
 
-static void decl_fill(Decl *d, u8 kind, u8 mut, Span span)
+static void decl_fill(Decl *d, u8 kind, u8 mut, u8 is_union, Span span)
 {
     zero_mem(d, sizeof *d);
     d->kind = kind;
     d->mut = mut;
+    d->is_union = is_union;
     d->pad = 0;
     d->span = span;
 }
@@ -326,11 +328,12 @@ static u32 count_stmts(Parser *ps, u32 brace_idx)
     return n;
 }
 
-/* Top-level items of the whole file: 'fn', 'let' or 'struct' at brace
-   depth 0. Braces exist in function bodies, struct declarations and struct
-   literals; no 'fn'/'let'/'struct' token can appear inside a struct body
-   (fields are "identifier ':' type") or a struct literal (field inits are
-   expressions), so every such token inside braces sits at depth >= 1. */
+/* Top-level items of the whole file: 'fn', 'let', 'struct' or 'union' at
+   brace depth 0. Braces exist in function bodies, struct and union
+   declarations and brace literals; no 'fn'/'let'/'struct'/'union' token can
+   appear inside a struct or union body (fields and members are
+   "identifier ':' type") or a brace literal (field inits are expressions),
+   so every such token inside braces sits at depth >= 1. */
 static u32 count_decls(Parser *ps)
 {
     u32 n = 0;
@@ -343,7 +346,8 @@ static u32 count_decls(Parser *ps)
         } else if (k == TK_RBRACE) {
             if (brd)
                 brd--;
-        } else if (brd == 0 && (k == TK_FN || k == TK_LET || k == TK_STRUCT)) {
+        } else if (brd == 0 && (k == TK_FN || k == TK_LET ||
+                                k == TK_STRUCT || k == TK_UNION)) {
             n++;
         }
     }
@@ -421,8 +425,9 @@ static Type *parse_type(Parser *ps)
         body->u.arr.len = len;
         body->u.arr.elem = elem;
     } else if (cur_kind(ps) == TK_IDENT) {
-        /* named_type: a struct type name (docs/syntax.md §4.6). Position
-           decides: after ':', '->' and 'as' an identifier is a type. */
+        /* named_type: a struct or union type name (docs/syntax.md §4.6,
+           §4.7). Position decides: after ':', '->' and 'as' an identifier
+           is a type. */
         body = type_alloc(ps);
         if (!body)
             return NULL;
@@ -833,10 +838,13 @@ static void parse_array_literal(Parser *ps, Expr *out)
 }
 
 /* struct_literal = "{" [ field_init { "," field_init } ] "}": zero or more
-   entries, each "identifier ":" expression" (docs/syntax.md §4.6). The empty
-   form parses and is rejected by the checker (struct literal with 0 fields);
-   the type of the literal comes from the position's expected type, exactly
-   like an array literal. The '{' leaves the node; its span is the '{'. */
+   entries, each "identifier ":" expression" (docs/syntax.md §4.6, §4.7).
+   One rule serves both readings: the type of the literal comes from the
+   position's expected type, exactly like an array literal; for a union it
+   is exactly one named member (docs/ast.md §5). Entries are stored as
+   written, not as enforced: the empty form and the union counts (0, above
+   1) parse and are rejected by the checker. The '{' leaves the node; its
+   span is the '{'. */
 static void parse_struct_literal(Parser *ps, Expr *out)
 {
     Token *lb = cur_tok(ps);
@@ -894,7 +902,7 @@ static void parse_struct_literal(Parser *ps, Expr *out)
    lvalue_base = identifier | "(" lvalue ")". Builds the same node kinds as
    expressions (ast.md §6: the target is an EX_IDENT, a U_DEREF chain, or an
    EX_INDEX / EX_FIELD chain over those); parenthesized lvalue bases leave no
-   node. Field targets assign the FIELD, never the whole struct. */
+   node. Field targets assign the FIELD, never the whole struct or union. */
 static void parse_lvalue(Parser *ps, Expr *out)
 {
     if (cur_kind(ps) == TK_STAR) {
@@ -972,8 +980,8 @@ static void parse_lvalue(Parser *ps, Expr *out)
 /* ---- constant initializer subset (docs/syntax.md §6.3, §12.2;
    docs/ast.md §8). The initializer is parsed as an ordinary expression and
    then restricted: only literals, unary - and ~, the binary operators
-   + - * / % << >> & | ^, 'as' casts, array literals (nested) and struct
-   literals whose every field value is itself constant (nested). No
+   + - * / % << >> & | ^, 'as' casts, array literals (nested) and struct or
+   union literals whose every entry value is itself constant (nested). No
    identifiers, calls, indexing, field access, deref or address-of; the
    comparisons and '!' are not const operators either. The parser rejects
    the rest here. */
@@ -1369,7 +1377,7 @@ static void parse_fn_decl(Parser *ps, Decl *d)
     body = parse_block(ps);
     if (ps->err)
         return;
-    decl_fill(d, (u8)DE_FN, 0, span);
+    decl_fill(d, (u8)DE_FN, 0, 0, span);
     d->u.fn.name = name;
     d->u.fn.ret = ret;
     d->u.fn.params = params;
@@ -1413,18 +1421,21 @@ static void parse_global_let(Parser *ps, Decl *d)
         return;
     if (!expect(ps, TK_SEMI, "';'"))
         return;
-    decl_fill(d, (u8)DE_LET, mut, span);
+    decl_fill(d, (u8)DE_LET, mut, 0, span);
     d->u.let.name = name;
     d->u.let.ty = ty;
     d->u.let.init = init;
 }
 
-/* struct_decl = "struct" identifier "{" field_list "}" with
-   field_list = field { "," field }, at least one field, no trailing comma
-   (docs/syntax.md §4.6, §12.2). Duplicate fields, recursive layouts and
-   value rules are checker rules (sema); the grammar accepts their shapes.
-   The empty form and a trailing comma fail on the expected field name. */
-static void parse_struct_decl(Parser *ps, Decl *d)
+/* struct_decl / union_decl = ("struct" | "union") identifier "{" field_list
+   "}" with field_list = field { "," field }, at least one field, no
+   trailing comma (docs/syntax.md §4.6, §4.7, §12.2). The union is a
+   DE_STRUCT with is_union set from the leading keyword (docs/ast.md §7.1);
+   the member list shares the struct field path, so the empty form and a
+   trailing comma fail exactly as they do for structs. Duplicate names,
+   recursive layouts and value rules are checker rules (sema); the grammar
+   accepts their shapes. */
+static void parse_struct_or_union_decl(Parser *ps, Decl *d, u8 is_union)
 {
     Span span = cur_tok(ps)->span;
     Slice name;
@@ -1433,7 +1444,9 @@ static void parse_struct_decl(Parser *ps, Decl *d)
     Field *fields = NULL;
 
     adv(ps);
-    if (!expect_ident(ps, &name, "identifier after 'struct'"))
+    if (!expect_ident(ps, &name,
+                      is_union ? "identifier after 'union'"
+                               : "identifier after 'struct'"))
         return;
     lb = ps->pos;
     if (!expect(ps, TK_LBRACE, "'{'"))
@@ -1470,7 +1483,7 @@ static void parse_struct_decl(Parser *ps, Decl *d)
     }
     if (!expect(ps, TK_RBRACE, "'}'"))
         return;
-    decl_fill(d, (u8)DE_STRUCT, 0, span);
+    decl_fill(d, (u8)DE_STRUCT, 0, is_union, span);
     d->u.strct.name = name;
     d->u.strct.fields = fields;
     d->u.strct.nfields = nfields;
@@ -1500,10 +1513,10 @@ static void parse_program(Parser *ps)
     }
     prog->decls = decls;
     while (!ps->err && cur_kind(ps) != TK_EOF) {
-        /* The count guard sits inside the branches: only the fn/let/struct
-           paths write decls[i], so any other token reaches the dispatch
-           error ("expected 'fn', 'let' or 'struct'") instead of a count
-           mismatch. */
+        /* The count guard sits inside the branches: only the
+           fn/let/struct/union paths write decls[i], so any other token
+           reaches the dispatch error ("expected 'fn', 'let' or 'struct'")
+           instead of a count mismatch. */
         if (cur_kind(ps) == TK_FN) {
             if (i == n) {
                 err_count(ps);
@@ -1527,7 +1540,16 @@ static void parse_program(Parser *ps)
                 err_count(ps);
                 return;
             }
-            parse_struct_decl(ps, &decls[i]);
+            parse_struct_or_union_decl(ps, &decls[i], 0);
+            if (ps->err)
+                return;
+            i++;
+        } else if (cur_kind(ps) == TK_UNION) {
+            if (i == n) {
+                err_count(ps);
+                return;
+            }
+            parse_struct_or_union_decl(ps, &decls[i], 1);
             if (ps->err)
                 return;
             i++;

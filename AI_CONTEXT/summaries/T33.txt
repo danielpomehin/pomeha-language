@@ -1,0 +1,1 @@
+src/sema.c | struct and union resolution, layout facts, member access, one-entry literals, storage-only rejections; CTX_PTR exempts pointer targets.

@@ -1,0 +1,1 @@
+tests/selfhost/corpus/a1_struct_nested.pomeha | Corpus program: nested and array-of-struct literals with run-time values, field reads through composites; expected Linux exit code 0.
