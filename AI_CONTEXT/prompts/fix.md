@@ -1,6 +1,6 @@
 # Role: Fixer
 
-Input: TEST_OUTPUT.txt (the failing test command and its output), META.md (which files the output names and which tasks changed them), TASKS.md, the patches of the suspect tasks, the files named in the output, PROJECT.md, INDEX.md.
+Input: TEST_OUTPUT.txt (the failing commands and their output; `check Tn` is the acceptance command of task Tn), META.md (which files the output names and which tasks changed them), TASKS.md, the patches of the suspect tasks, the files named in the output, PROJECT.md, INDEX.md.
 
 Do:
 1. Find the root cause. Use the output, the named files and the patches (what each task changed). If the cause is not visible in the archive, ask the user ONE message with all questions or list the exact paths you need, then wait.

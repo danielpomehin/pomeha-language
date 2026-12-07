@@ -2,7 +2,7 @@
 
 LICENSE | 21L 1K | MIT License text, Copyright (c) 2026 Daniel Pomehin; standard permissions and no-warranty terms.
 README.md | 121L 6K | Project overview: priorities, language summary with example, implemented compiler status, targets (UEFI first, Linux second), build and tests, repo layout, AI workflow, docs list, non-goals.
-USAGE.md | 16L 1K | Human-side workflow: run tools/ai.py next, upload the zips, save AI output to the printed paths, apply the patch, run done (runs test.cmd).
+USAGE.md | 20L 2K | Human-side workflow: run tools/ai.py next, upload the zips, save AI output to the printed paths, apply the patch, run done (runs test.cmd).
 build.sh | 40L 1K | POSIX sh: builds src/*.c into build/pomeha; test mode builds each tests/test_*.c with src/*.c except main.c, runs them, exits nonzero on any failure.
 docs/architecture.md | 118L 8K | Compiler architecture (locked v0.1): pipeline stages, src/ module layout, error reporting, target abstraction, self-hosting note, deferred items.
 docs/ast.md | 390L 38K | AST and token design v0.3: union via DE_STRUCT is_union flag; TY_NAMED, EX_STRUCT_LIT, EX_FIELD reused; TK_UNION; sema layout facts.
@@ -32,6 +32,6 @@ tests/test_lexer.c | 548L 22K | Host lexer unit tests: 14-keyword test, union ex
 tests/test_parser.c | 1366L 54K | struct declaration, literal and field-access cases with exact errors; top-level dispatch messages updated.
 tests/test_sema.c | 1089L 49K | test_structs: accept paths plus exact spans and messages for every §4.6 rejection.
 tests/uefi_main.pomeha | 18L 1K | Minimal UEFI integration sample: main stores u64 42 (40 + 2, computed at run time) at 0x1000000; address and expected bytes in comments.
-tools/ai.py | 397L 16K | Helper CLI: next prepares AI archives for the current step (auto-merges patches of different files), done runs AI_CONTEXT/test.cmd and archives the cycle, index, check.
+tools/ai.py | 593L 26K | Helper CLI: next prepares AI archives for the current step (auto-merges patches of different files), done runs AI_CONTEXT/test.cmd and archives the cycle, index, check.
 tools/linux_check.sh | 45L 2K | Linux integration check: builds the compiler, compiles tests/linux_main.pomeha with --target linux, makes it executable, runs it natively, requires exit code 42.
 tools/uefi_check.sh | 85L 3K | UEFI integration check: builds the image, boots QEMU+OVMF per docs/testing.md, polls the result address with pmemsave, compares bytes, nonzero exit on mismatch.
