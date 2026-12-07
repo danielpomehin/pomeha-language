@@ -2,7 +2,9 @@
    is docs/syntax.md v0.2 §2–§11 plus the struct rules of §4.6 (addition A1,
    task T21: layout facts, storage-only composites, full explicit
    initializers, field access) and the union rules of §4.7 (addition A2,
-   task T33: the exact union rule set pinned in sema.h); the AST layouts
+   task T33: the exact union rule set pinned in sema.h) and the size_of
+   rules of §8.8 (addition A3, task T39: the exact size_of rule set pinned
+   in sema.h); the AST layouts
    and the memory model are docs/ast.md. Checks only, never rewrites:
    everything the walk computes
    lives in Sema's own structures, never as AST fields.
@@ -1324,6 +1326,13 @@ static int struct_layout(Sema *sm, SemaStruct *st, Span sp)
                 return 0;
             }
         }
+        /* the construct name is reserved (syntax.md §8.8): not a field
+           name either; member names carry no span, so the report is at
+           the declaration's span */
+        if (name_is(sm->src, f->name, "size_of")) {
+            fail_named(sm, sp, "'", f->name, "' is a reserved name");
+            return 0;
+        }
         if (!check_type(sm, f->ty, sp, CTX_LET))
             return 0;
         type_size_align(sm, f->ty, &fs, &fa);
@@ -1494,6 +1503,12 @@ static int union_layout(Sema *sm, SemaStruct *st, Span sp)
                 return 1;
             }
         }
+        /* the construct name is reserved (syntax.md §8.8): not a member
+           name either, reported at the declaration's span */
+        if (name_is(sm->src, f->name, "size_of")) {
+            fail_named(sm, sp, "'", f->name, "' is a reserved name");
+            return 1;
+        }
         if (!check_type(sm, f->ty, sp, CTX_LET))
             return 1;
         type_size_align(sm, f->ty, &fs, &fa);
@@ -1659,6 +1674,27 @@ static int check_type(Sema *sm, const Type *t, Span sp, int ctx)
         fail_static(sm, sp, "not a type");
         return 0;
     }
+}
+
+/* ---------------- size_of operand (syntax.md §8.8) ---------------- */
+
+/* Check one size_of form (sema.h: the exact rule set). The operand is
+   one Type tree; types have no span, so every operand rejection reports
+   the form's span — the size_of token (docs/ast.md §5). Resolution runs
+   through check_type at the CTX_LET reading, the same reading as the
+   type after ':': named operands resolve through the type table and
+   compute their layout row on first use, a pointer operand checks its
+   pointee's existence only, an array operand applies the §4.4 length
+   rules. On success the form's type is u64 exactly (§8.8): the caller
+   returns the stage's u64 singleton — the node stores no resolved size
+   and sema records none (docs/ast.md §5: codegen folds the value). */
+int sema_check_size_of(Sema *sm, const Expr *e)
+{
+    if (sm->err)
+        return 1;
+    if (!check_type(sm, e->u.size_of.ty, e->span, CTX_LET))
+        return 1;
+    return 0;
 }
 
 /* ---------------- expression typing ---------------- */
@@ -2045,6 +2081,11 @@ static const Type *type_expr(Sema *sm, const Expr *e, const Type *want)
         }
         return lt;
     }
+    case EX_SIZE_OF: {
+        if (sema_check_size_of(sm, e))
+            return NULL;
+        return &T_U64;
+    }
     default:
         fail_static(sm, sp, "not an expression");
         return NULL;
@@ -2063,6 +2104,12 @@ static void walk_stmt(Sema *sm, const Stmt *st)
         const Type *it;
         if (loc_exists(sm, st->u.let.name) || top_lookup(sm, st->u.let.name)) {
             fail_named(sm, sp, "duplicate name '", st->u.let.name, "'");
+            return;
+        }
+        /* the construct name is reserved (syntax.md §8.8): size_of is
+           not a keyword, but no binding may take it — not a local */
+        if (name_is(sm->src, st->u.let.name, "size_of")) {
+            fail_named(sm, sp, "'", st->u.let.name, "' is a reserved name");
             return;
         }
         if (!check_type(sm, st->u.let.ty, sp, CTX_LET))
@@ -2479,6 +2526,11 @@ static void walk_decl(Sema *sm, const Decl *d)
                 fail_named(sm, sp, "duplicate name '", p->name, "'");
                 return;
             }
+            /* reserved construct name (syntax.md §8.8), same span rule */
+            if (name_is(sm->src, p->name, "size_of")) {
+                fail_named(sm, sp, "'", p->name, "' is a reserved name");
+                return;
+            }
             if (!check_type(sm, p->ty, sp, CTX_PARAM))
                 return;
             if (!loc_declare(sm, p->name, p->ty, 0, sp))
@@ -2567,6 +2619,12 @@ int sema_run(Sema *sm, const Program *prog)
         Slice name = decl_name(d);
         if (top_lookup(sm, name)) {
             fail_named(sm, d->span, "duplicate name '", name, "'");
+            return 1;
+        }
+        /* the construct name is reserved (syntax.md §8.8): no top-level
+           binding — fn, global, struct or union — may take it */
+        if (name_is(sm->src, name, "size_of")) {
+            fail_named(sm, d->span, "'", name, "' is a reserved name");
             return 1;
         }
         sm->top[sm->ntop].name = name;

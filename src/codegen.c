@@ -18,7 +18,10 @@
    - constant subexpressions of docs/syntax.md §8.6 L3 are folded at
      compile time in unbounded arithmetic (512-bit working precision; a
      value that leaves that range is a fail-fast diagnostic, architecture
-     .md §3 — no guessing, no wraparound emulation);
+     .md §3 — no guessing, no wraparound emulation); size_of(T) forms
+     (§8.8) fold to the u64 byte constant of T through the same derived
+     type views every other layout decision consumes — no runtime code
+     exists for the form, and both targets emit the identical immediate;
    - struct fields (syntax.md §4.6, addition A1) are pure base+offset
      addressing: a field view carries one constant displacement, loads and
      stores keep the field's own width, and struct globals are laid out in
@@ -977,9 +980,9 @@ static const CGTyS *ty_of_ast(Codegen *g, const Type *t)
 }
 
 /* ---- compile-time folding (syntax.md §6.3 const initializers and §8.6
-   L3: unbounded integer arithmetic, each `as` applies §8.7; the working
-   precision is 512 bits and a value that leaves it is a fail-fast
-   diagnostic, never a wraparound) ---- */
+   L3 plus the §8.8 size_of leaves: unbounded integer arithmetic, each
+   `as` applies §8.7; the working precision is 512 bits and a value that
+   leaves it is a fail-fast diagnostic, never a wraparound) ---- */
 
 static Big big_u64(u64 v)
 {
@@ -1204,6 +1207,20 @@ static int fold_expr(Codegen *g, const Expr *e, Big *out)
     case EX_BOOL_LIT:
         *out = big_u64(e->u.bool_val);
         return 0;
+    case EX_SIZE_OF:
+        /* syntax.md §8.8: one more constant leaf of §8.6 L3. The value is
+           the byte size of the operand type alone, folded from the AST
+           layout through the same derived type views every other layout
+           decision consumes (ty_of_ast: the struct formula over fields,
+           cg_union_size / cg_union_align for unions, len*elem arrays,
+           8-byte pointers), so the constant agrees with the slot spans,
+           strides and field placements emitted around it. Sema resolved
+           and validated the operand; a view failure here is the fail-fast
+           internal error, never a guess. */
+        t = ty_of_ast(g, e->u.size_of.ty);
+        if (!t) return 1;
+        *out = big_u64(t->t.width);
+        return 0;
     case EX_UNARY:
         if (fold_expr(g, e->u.un.operand, &a)) return 1;
         if (e->op == U_NEG) {
@@ -1321,6 +1338,7 @@ static int is_foldable(const Expr *e)
     switch (e->kind) {
     case EX_INT_LIT:
     case EX_BOOL_LIT:
+    case EX_SIZE_OF:                /* §8.8: a constant leaf, like a literal */
         return 1;
     case EX_UNARY:
         return (e->op == U_NEG || e->op == U_BNOT) && is_foldable(e->u.un.operand);
@@ -1627,6 +1645,9 @@ static const CGTyS *expr_type(Codegen *g, const Expr *e, const CGTyS *hint)
     }
     case EX_CAST:
         return ty_of_ast(g, e->u.cast.ty);
+    case EX_SIZE_OF:
+        return cg.ty_u64;           /* §8.8: u64 exactly, everywhere; not a
+                                       literal (§8.6), so no hint retypes it */
     }
     fail(g, "internal: invalid expression node");
     return NULL;
@@ -1660,6 +1681,7 @@ static u32 expr_size(Codegen *g, const Expr *e)
     switch (e->kind) {
     case EX_INT_LIT:
     case EX_BOOL_LIT:
+    case EX_SIZE_OF:
         return 0;                       /* pure: emitted at the consumer */
     case EX_IDENT:
         return 1;                       /* capture: one slot */

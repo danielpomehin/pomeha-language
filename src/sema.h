@@ -1,12 +1,15 @@
 /* sema.h — pomeha stage 3 interface: semantic-check state. Consumes the
    T9 parser AST (parser.h) read-only; checks only, never rewrites
    (architecture.md §1–§2). The rule set is docs/syntax.md v0.2 §2–§11
-   plus the struct rules of §4.6 (addition A1, task T21) and the union
+   plus the struct rules of §4.6 (addition A1, task T21), the union
    rules of §4.7 (addition A2, tasks T26/T31; the exact union rule set —
    layout facts, every acceptance and rejection with spans and message
-   texts — stands in this header per docs/ast.md §7.1): declaration
+   texts — stands in this header per docs/ast.md §7.1) and the size_of
+   rules of §8.8 (addition A3, tasks T27/T39; the exact size_of rule set
+   stands in this header per docs/ast.md §5): declaration
    resolution, explicit operand, assignment and call type rules, const
-   rules, the entry check, struct and union layout facts. Nothing the
+   rules, the entry check, struct and union layout facts, the size_of
+   operand check. Nothing the
    parser already enforces (lvalue shape, const subset, mandatory
    annotations and initializers) is repeated here. */
 
@@ -260,5 +263,44 @@ int sema_check_union_lit(Sema *sm, const Expr *lit, const SemaStruct *row);
    row->members), NULL when the first error was recorded here. */
 const SemaMember *sema_check_union_member(Sema *sm, const Expr *fld,
                                           const SemaStruct *row);
+
+/* --- size_of check (addition A3; syntax.md §8.8, docs/ast.md §5) -------
+   The exact rule set, so later tasks rely only on this header. The form
+   `size_of(T)` parses as one EX_SIZE_OF node (no token and no keyword:
+   the name lexes as TK_IDENT, parser.h); the operand is one Type tree
+   read by the same `type` rule as after ':', '->' and 'as' (§12.3).
+
+   - Resolution: a TY_NAMED operand resolves through the type table
+     exactly like every type position — an identifier here names a
+     struct or union type, never a variable or parameter (for a local n,
+     size_of(n) is the unknown-name rejection; the argument is never
+     read as a value); a name bound to a fn or global is rejected by the
+     same check. The operand is checked at the CTX_LET reading: a
+     pointer operand checks its pointee's existence only (no layout
+     through a pointer, §4.6), an array operand applies the §4.4 length
+     rules, a struct or union operand computes its layout row on first
+     use.
+   - Result: the expression's type is u64 exactly, everywhere (§8.8);
+     it is not a literal — no fit rule retypes it, and a non-u64
+     position takes the ordinary "expected X, found Y" error. The value
+     itself is codegen's fold (docs/ast.md §5): the node stores no
+     resolved size and sema records none.
+   - Name class (§3.2, §8.8): no function, local, parameter, global,
+     struct field or union member may be named size_of — rejected at
+     every declaration site with the declaration's span; every other use
+     of the name (bare read, call statement, field selector, identifier
+     in a type position) then fails the existing lookup with its own
+     message and span. The parser already rejects the form's own classes
+     (wrong argument count, an operand that cannot start a type, const
+     position, array bounds — docs/ast.md §5, §8).
+   - Spans: types have no span, so an operand rejection reports the
+     form's span — the size_of token (docs/ast.md §5); a reserved-name
+     declaration reports the declaration's span (fn / let / struct /
+     union token; a parameter at the fn token; a field or member at the
+     declaration's span — names carry no span of their own).
+
+   Returns 0 on success — the expression's type is the stage's u64
+   singleton — 1 when the first error was recorded here. */
+int sema_check_size_of(Sema *sm, const Expr *e);
 
 #endif /* POMEHA_SEMA_H */
