@@ -1,6 +1,7 @@
 /* parser.h — pomeha stage 2 interface: AST types, the arena and the parser
-   state. Node kinds and C11 layouts are fixed by docs/ast.md §2–§7 (T6);
-   the grammar implemented over them is docs/syntax.md v0.1 §12. Consumed by
+   state. Node kinds and C11 layouts are fixed by docs/ast.md §2–§7 (T6,
+   size_of by T38); the grammar implemented over them is docs/syntax.md
+   v0.4 §12.2 (size_of §8.8). Consumed by
    the semantic stage (architecture.md §2).
 
    Home note: architecture.md anticipated src/ast.h for the AST types and
@@ -65,7 +66,7 @@ struct Type {
 
 typedef enum { EX_INT_LIT, EX_BOOL_LIT, EX_IDENT, EX_ARRAY_LIT,
                EX_STRUCT_LIT, EX_FIELD, EX_INDEX, EX_CALL, EX_UNARY,
-               EX_BINARY, EX_CAST } ExprKind;
+               EX_BINARY, EX_CAST, EX_SIZE_OF } ExprKind;
 
 typedef enum { U_NEG, U_BNOT, U_NOT, U_DEREF, U_ADDR } UnaryOp;    /* 5 */
 
@@ -102,6 +103,7 @@ typedef struct ExprS {
         struct { Expr *operand; } un;                            /* EX_UNARY */
         struct { Expr *lhs; Expr *rhs; } bin;                    /* EX_BINARY */
         struct { Type *ty; Expr *operand; } cast;                /* EX_CAST */
+        struct { Type *ty; } size_of;                            /* EX_SIZE_OF */
     } u;
 } Expr;   /* sizeof = 40, align 8 */
 

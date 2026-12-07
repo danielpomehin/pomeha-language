@@ -1,8 +1,9 @@
 /* parser.c — pomeha stage 2: token stream -> syntax tree (architecture.md
-   §1–§2). Implements the full v0.3 grammar of docs/syntax.md §12.2 as plain
-   recursive descent (§12.3: each rule maps to one function; the §8.1 ladder
-   is encoded by nesting EX_BINARY with op tags). Builds the docs/ast.md
-   (T6, revised by T21 and T26) node layouts in the static AST arena.
+   §1–§2). Implements the full v0.4 grammar of docs/syntax.md §12.2 (size_of
+   §8.8 included) as plain recursive descent (§12.3: each rule maps to one
+   function; the §8.1 ladder is encoded by nesting EX_BINARY with op tags).
+   Builds the docs/ast.md (T6, revised by T21, T26 and T38) node layouts in
+   the static AST arena.
 
    Memory: every sibling list is one arena bump (ast.md §5, §1). Counts are
    known before each list is allocated: parameters, arguments and elements
@@ -477,6 +478,8 @@ static void parse_postfix(Parser *ps, Expr *out);
 static void parse_primary(Parser *ps, Expr *out);
 static void parse_array_literal(Parser *ps, Expr *out);
 static void parse_struct_literal(Parser *ps, Expr *out);
+static int is_size_of_name(Parser *ps, Slice name);
+static void parse_size_of(Parser *ps, Expr *out);
 static Expr *parse_args(Parser *ps, u32 lp, u32 *nargs_out);
 static void parse_lvalue(Parser *ps, Expr *out);
 
@@ -747,7 +750,10 @@ static Expr *parse_args(Parser *ps, u32 lp, u32 *nargs_out)
 }
 
 /* primary = identifier | integer_literal | boolean_literal | array_literal
-           | struct_literal | parenthesized. Parenthesized leaves no node:
+           | struct_literal | parenthesized, plus the size_of form of §8.8
+           (size_of(T): the reserved name followed by '(' — any other use of
+           the name stays an ordinary EX_IDENT for the checker, docs/syntax.md
+           §8.8 Name class). Parenthesized leaves no node:
            the inner expression is built directly into out, so its span is
            the inner expression's first token (docs/ast.md §1, §9). */
 static void parse_primary(Parser *ps, Expr *out)
@@ -755,6 +761,10 @@ static void parse_primary(Parser *ps, Expr *out)
     Token *t = cur_tok(ps);
     switch (t->kind) {
     case TK_IDENT:
+        if (is_size_of_name(ps, t->v.name) && peek_kind(ps) == TK_LPAREN) {
+            parse_size_of(ps, out);
+            return;
+        }
         expr_fill(out, (u8)EX_IDENT, 0, 0, t->span);
         out->u.name = t->v.name;
         adv(ps);
@@ -898,6 +908,54 @@ static void parse_struct_literal(Parser *ps, Expr *out)
     out->u.slit.pad = 0;
 }
 
+/* The reserved construct name of §8.8: 'size_of' is not a keyword (§3.3 is
+   unchanged) and lexes as a plain TK_IDENT, so the construct is recognized
+   in expression position by this exact name followed by '('. The name stays
+   reserved: every other use of it — declaration names, the call statement,
+   a bare read, a field selector — parses as ordinary identifier material
+   and is rejected by the checker (docs/syntax.md §8.8 Name class). */
+static int is_size_of_name(Parser *ps, Slice name)
+{
+    static const char NAME[] = "size_of";
+    u32 i;
+    if (name.len != 7)
+        return 0;
+    for (i = 0; i < 7; i++) {
+        if (ps->src[name.off + i] != (u8)NAME[i])
+            return 0;
+    }
+    return 1;
+}
+
+/* size_of(T) — compile-time byte size of a type (docs/syntax.md §8.8): the
+   name, then '(', then exactly one type, then ')'. The operand is parsed by
+   the same type rule as after ':', '->' and 'as' (§12.3): an identifier
+   names a struct or union type, never a variable or parameter, and the ')'
+   must follow the one type directly — size_of() and size_of(A, B) are
+   syntax errors here ("the argument list is exactly one type"), as is an
+   operand that cannot start a type (size_of(0)). The form is a primary
+   (§8.1 level 1): its span is the 'size_of' token, and postfix suffixes may
+   chain over it (checker rejections, §12.3). The node stores the operand
+   type only — no resolved size: sema resolves and validates the operand
+   type, codegen folds the byte size from the AST layout via its existing cg
+   layout helpers (docs/ast.md §5). */
+static void parse_size_of(Parser *ps, Expr *out)
+{
+    Span span = cur_tok(ps)->span;
+    Type *ty;
+
+    adv(ps);   /* the 'size_of' name */
+    if (!expect(ps, TK_LPAREN, "'('"))
+        return;
+    ty = parse_type(ps);
+    if (ps->err)
+        return;
+    if (!expect(ps, TK_RPAREN, "')'"))
+        return;
+    expr_fill(out, (u8)EX_SIZE_OF, 0, 0, span);
+    out->u.size_of.ty = ty;
+}
+
 /* lvalue = "*" lvalue | lvalue_base { index_suffix | field_suffix };
    lvalue_base = identifier | "(" lvalue ")". Builds the same node kinds as
    expressions (ast.md §6: the target is an EX_IDENT, a U_DEREF chain, or an
@@ -982,7 +1040,8 @@ static void parse_lvalue(Parser *ps, Expr *out)
    then restricted: only literals, unary - and ~, the binary operators
    + - * / % << >> & | ^, 'as' casts, array literals (nested) and struct or
    union literals whose every entry value is itself constant (nested). No
-   identifiers, calls, indexing, field access, deref or address-of; the
+   identifiers, calls, size_of forms (§8.8: §6.3 is closed, globals cannot
+   use it), indexing, field access, deref or address-of; the
    comparisons and '!' are not const operators either. The parser rejects
    the rest here. */
 static void check_const_init(Parser *ps, const Expr *e)
@@ -1006,6 +1065,10 @@ static void check_const_init(Parser *ps, const Expr *e)
         return;
     case EX_CALL:
         set_err(ps, e->span.line, e->span.col, "call in constant initializer");
+        return;
+    case EX_SIZE_OF:
+        set_err(ps, e->span.line, e->span.col,
+                "size_of in constant initializer");
         return;
     case EX_INDEX:
         set_err(ps, e->span.line, e->span.col, "index in constant initializer");

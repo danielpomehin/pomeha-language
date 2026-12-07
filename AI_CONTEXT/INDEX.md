@@ -2,25 +2,25 @@
 
 LICENSE | 21L 1K | MIT License text, Copyright (c) 2026 Daniel Pomehin; standard permissions and no-warranty terms.
 README.md | 121L 6K | Project overview: priorities, language summary with example, implemented compiler status, targets (UEFI first, Linux second), build and tests, repo layout, AI workflow, docs list, non-goals.
-USAGE.md | 20L 2K | Human-side workflow: run tools/ai.py next, upload the zips, save AI output to the printed paths, apply the patch, run done (runs test.cmd).
+USAGE.md | 65L 5K | Human-side workflow: run tools/ai.py next, upload the zips, save AI output to the printed paths, apply the patch, run done (runs test.cmd).
 build.sh | 40L 1K | POSIX sh: builds src/*.c into build/pomeha; test mode builds each tests/test_*.c with src/*.c except main.c, runs them, exits nonzero on any failure.
 docs/architecture.md | 118L 8K | Compiler architecture (locked v0.1): pipeline stages, src/ module layout, error reporting, target abstraction, self-hosting note, deferred items.
-docs/ast.md | 390L 38K | AST and token design v0.3: union via DE_STRUCT is_union flag; TY_NAMED, EX_STRUCT_LIT, EX_FIELD reused; TK_UNION; sema layout facts.
+docs/ast.md | 394L 41K | AST node and token design v0.4: kinds, fixed C11 layouts, memory model; EX_SIZE_OF: sema validates operand, codegen folds size.
 docs/backend.md | 140L 16K | Backend (locked v0.1): direct x86_64 machine-code emission, pipeline, instruction encoding, register policy, ABI abstraction, UEFI PE32+ target (section 6), Linux ELF64 target (section 7), non-goals.
 docs/selfhosting.md | 218L 37K | Self-hosting design and porting plan: language needs of the compiler, additions A1-A4, porting order, section 8 review items D1-D8 with recorded outcomes (resolved 2026-12-06).
 docs/syntax.md | 708L 51K | Language spec pomeha v0.4: lexical syntax, types with struct (4.6) and union (4.7), bindings, expressions, size_of (8.8), section 13 record.
 docs/testing.md | 51L 3K | Test approach (locked v0.1): layers (host unit tests, UEFI QEMU+OVMF integration, Linux native integration), directory layout, how to add and run tests.
-src/codegen.c | 2874L 101K | Stage 4 x86_64 emitter: struct and union views (members at offset 0), cg_union_size/align layout helpers, zero-then-store literals, width-store access.
+src/codegen.c | 2896L 103K | Stage 4 x86_64 emitter: struct and union views (members at offset 0), cg_union_size/align layout helpers, zero-then-store literals, width-store access.
 src/codegen.h | 246L 12K | Stage 4 interface: codegen entry points, target descriptors, image writers, union emission helpers and rules (member offset 0, zero-then-store).
 src/elf.c | 167L 7K | ELF64 SysV image writer for the Linux target: descriptor values, header-page layout, one fixup patch pass, static ABS64, explicit errors, zero dependencies.
 src/lexer.c | 309L 10K | Stage 1 lexer: 23 reserved words including union per syntax.md v0.3 §3, exact match before identifier classification, sticky first-error stop.
 src/lexer.h | 95L 4K | Stage 1 interface: TK_UNION in the fixed keyword order; TokenKind numbers 56; static assert TK_EOF == 55.
 src/main.c | 458L 15K | Compiler driver: build mode with --target uefi or linux, runs the pipeline stages, writes the PE32+ or ELF64 image; usage and unknown-target errors.
-src/parser.c | 1643L 47K | struct declarations, named types, brace literals, field suffixes in postfix and lvalue; count_decls and program dispatch struct.
-src/parser.h | 223L 11K | TY_NAMED, EX_FIELD, EX_STRUCT_LIT, FieldInit (16 bytes), Field, DE_STRUCT member; asserts updated.
+src/parser.c | 1706L 49K | Recursive-descent v0.4 parser over the token array: expression ladder, size_of(T) primary, lvalue rule, const-initializer subset, sticky first error.
+src/parser.h | 225L 11K | Stage-2 interface: Arena, token/AST arenas, Type/Expr/Stmt/Decl node layouts with EX_SIZE_OF, pinned sizes, parser entry points.
 src/pe.c | 264L 11K | UEFI descriptor values and PE32+ writer: layout, one fixup patch pass, .reloc when ABS64 exists, image serialization.
-src/sema.c | 2597L 83K | struct and union resolution, layout facts, member access, one-entry literals, storage-only rejections; CTX_PTR exempts pointer targets.
-src/sema.h | 264L 15K | Sema interface: struct and union layout-fact rows with member facts, union check entry points, full union rule set (ast.md §7.1).
+src/sema.c | 2655L 85K | Stage-3 semantic checks: struct and union resolution, layout facts, member access, one-entry literals, storage-only rejections, size_of operand checks.
+src/sema.h | 306L 17K | Sema interface: struct and union layout-fact rows, union check entry points, size_of check entry point and rule set (ast.md §5).
 tests/linux_main.pomeha | 17L 1K | Linux integration sample: main returns i32 40+2 computed at run time; expected exit code 42 in a comment.
 tests/selfhost/corpus/a1_struct_decl.pomeha | 41L 2K | Corpus program: struct declarations with primitive, pointer, array and nested fields, full initializers, field access and assignment; expected Linux exit code 0.
 tests/selfhost/corpus/a1_struct_errors.pomeha | 101L 3K | Corpus of 11 struct error cases with exact stderr texts; case 1 active, the rest commented out.
@@ -28,14 +28,16 @@ tests/selfhost/corpus/a1_struct_layout.pomeha | 39L 2K | Corpus program: struct 
 tests/selfhost/corpus/a1_struct_nested.pomeha | 41L 2K | Corpus program: nested and array-of-struct literals with run-time values, field reads through composites; expected Linux exit code 0.
 tests/selfhost/corpus/a2_union_access.pomeha | 160L 5K | Union access corpus program: union arrays, union struct fields, tag discipline, member address-of, chains; exit 0 on pass.
 tests/selfhost/corpus/a2_union_basic.pomeha | 120L 4K | Union basics corpus program: literals, member reads and writes, pointer access, global unions; exit 0 when every check passes.
-tests/test_codegen.c | 2124L 83K | Host codegen unit tests: min/rich/fold/narrow/struct/nest/arr plus union literal, member-access and chain byte-pattern cases on both targets.
+tests/selfhost/corpus/a3_sizeof.pomeha | 120L 6K | Corpus program: size_of facts for primitives, pointers, arrays, structs, unions via 30 numbered checks; expected Linux exit 0.
+tests/test_codegen.c | 2361L 91K | Codegen unit tests: min/rich/fold/narrow/struct/nest/arr, union literal, member-access and chain byte-pattern cases, folded size_of operand sizes on both targets.
 tests/test_elf.c | 658L 20K | Host tests with own main for elf.c: ELF and program header fields, section layout, fixup resolution incl. ABS64, explicit section 7 error paths.
 tests/test_lexer.c | 548L 22K | Host lexer unit tests: 14-keyword test, union exact-match and declaration cases, smoke source covering all 56 kinds, EOF span.
-tests/test_parser.c | 1366L 54K | struct declaration, literal and field-access cases with exact errors; top-level dispatch messages updated.
+tests/test_parser.c | 1574L 64K | Parser unit tests for the v0.4 grammar: node shapes, spans, exact errors, sticky stop; size_of (8.8) forms, positions, rejections.
 tests/test_parser_union.c | 639L 22K | Parser unit tests for unions: member type shapes, literals, field access, exact parser error spans and messages.
-tests/test_sema.c | 1381L 62K | test_structs and test_unions: accept paths plus exact spans and messages for every §4.6 and §4.7 rejection.
+tests/test_sema.c | 1554L 70K | test_structs, test_unions and test_size_of: accept paths plus exact spans and messages for every §4.6, §4.7 and §8.8 rejection.
 tests/uefi_main.pomeha | 18L 1K | Minimal UEFI integration sample: main stores u64 42 (40 + 2, computed at run time) at 0x1000000; address and expected bytes in comments.
-tools/ai.py | 593L 26K | Helper CLI: next prepares AI archives for the current step (auto-merges patches of different files), done runs AI_CONTEXT/test.cmd and archives the cycle, index, check.
-tools/corpus_check.sh | 62L 2K | Corpus check script: builds the compiler, compiles a2_*.pomeha for uefi and linux, runs Linux executables against expected exit comments.
+tools/ai.py | 794L 34K | Helper CLI: next prepares AI archives for the current step (auto-merges patches of different files), done runs AI_CONTEXT/test.cmd and archives the cycle, index, check.
+tools/check.sh | 1L 1K | Two-stage host check: unit tests via build.sh test, then Linux integration via tools/linux_check.sh; stops on failure.
+tools/corpus_check.sh | 63L 2K | Corpus check script: builds the compiler, compiles a2_* and a3_*.pomeha for uefi and linux, checks expected Linux exit codes.
 tools/linux_check.sh | 45L 2K | Linux integration check: builds the compiler, compiles tests/linux_main.pomeha with --target linux, makes it executable, runs it natively, requires exit code 42.
 tools/uefi_check.sh | 85L 3K | UEFI integration check: builds the image, boots QEMU+OVMF per docs/testing.md, polls the result address with pmemsave, compares bytes, nonzero exit on mismatch.

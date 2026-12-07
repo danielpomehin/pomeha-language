@@ -1,7 +1,6 @@
-A3 size_of(T): C implementation, unit tests, corpus programs (spec: syntax.md 8.8).
-A4 builtin fn syscall: syntax v0.5 spec, then C implementation, unit tests, corpus; Linux-only lowering per selfhosting.md section 2.
+A4 syscall: syntax v0.5 spec in docs/syntax.md, then C implementation, unit tests, corpus; Linux-only lowering per selfhosting.md section 2.
 Generate tests/selfhost/reference/ stderr texts and images from the C compiler over the full corpus.
-Port runtime.pomeha (section 4 step 1) with its harness: syscalls, mmap arenas, file read/write, argv parse.
+Port runtime.pomeha (step 1) with its harness: syscalls, mmap arenas, file read/write, argv parse.
 Port lexer.pomeha (step 2) with common/diag/source: ported lexer tests plus lexical-error corpus, stderr parity with the C compiler.
 Port ast.pomeha + parser.pomeha (step 3): ported parser tests, AST-shape digest plus stderr parity.
 Port sema.pomeha (step 4): ported sema tests plus semantic-error corpus; decide D5 (u128 vs wide helpers) after reading src/sema.c.

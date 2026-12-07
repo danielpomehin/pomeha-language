@@ -36,3 +36,10 @@ T34 Union sema tests
 T35 Union codegen implementation
 T36 Union codegen tests
 T37 Union corpus programs and check script
+T38 size_of parser and AST v0.4
+T39 size_of sema checks
+T40 size_of codegen fold
+T41 size_of parser tests
+T42 size_of sema tests
+T43 size_of codegen tests
+T44 size_of corpus and check

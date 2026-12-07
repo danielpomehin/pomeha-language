@@ -1,8 +1,8 @@
-Status: draft v0.3 (2026-12-06; draft v0.2 by task T21, union by task T26)
+Status: draft v0.4 (2026-12-07; draft v0.2 by task T21, union by task T26, size_of by task T38)
 
 # pomeha — AST node layout and memory model
 
-Design record for T6, revised by T21 (addition A1 `struct`) and T26 (addition A2 `union`). Decides: the shared token structure, the AST node kinds and their fixed C11 layouts, and the memory model of the compiler stages. Sources: docs/syntax.md v0.3 (the only syntax source) and docs/architecture.md v0.1 (pipeline, module layout, error funnel). This doc adds no syntax and no semantics: every node kind here restates a construct of docs/syntax.md §2–§12, and the kind sets are closed — everything in syntax.md §13 stays out. The T21 revision adds the struct material (TK_STRUCT, TK_DOT, TY_NAMED, DE_STRUCT + Field, EX_FIELD, EX_STRUCT_LIT + FieldInit) and touches nothing else. The T26 revision adds the union material (TK_UNION; union declarations as DE_STRUCT with an is_union flag, §7.1 here; union type references through TY_NAMED, union literals and member access through EX_STRUCT_LIT / EX_FIELD) and touches nothing else; every size, capacity and owner in this doc is fixed.
+Design record for T6, revised by T21 (addition A1 `struct`), T26 (addition A2 `union`) and T38 (addition A3 `size_of`). Decides: the shared token structure, the AST node kinds and their fixed C11 layouts, and the memory model of the compiler stages. Sources: docs/syntax.md v0.4 (the only syntax source) and docs/architecture.md v0.1 (pipeline, module layout, error funnel). This doc adds no syntax and no semantics: every node kind here restates a construct of docs/syntax.md §2–§12, and the kind sets are closed — everything in syntax.md §13 stays out. The T21 revision adds the struct material (TK_STRUCT, TK_DOT, TY_NAMED, DE_STRUCT + Field, EX_FIELD, EX_STRUCT_LIT + FieldInit) and touches nothing else. The T26 revision adds the union material (TK_UNION; union declarations as DE_STRUCT with an is_union flag, §7.1 here; union type references through TY_NAMED, union literals and member access through EX_STRUCT_LIT / EX_FIELD) and touches nothing else. The T38 revision adds the size_of material (EX_SIZE_OF, §5 here) and touches nothing else: no token kind is added — `size_of` is not a keyword and §3.3 of syntax.md is unchanged, the name lexes as TK_IDENT — and no node size changes (§10.3 here); every size, capacity and owner in this doc is fixed.
 
 ## 1. Principles
 
@@ -100,7 +100,7 @@ struct Type {
 
 ## 5. Expression nodes
 
-Eleven kinds, the complete expression surface of the grammar (§8, §10, §12.2, §4.6, §4.7):
+Twelve kinds, the complete expression surface of the grammar (§8, §10, §12.2, §4.6, §4.7, §8.8):
 
 | ExprKind | construct | payload |
 |---|---|---|
@@ -115,11 +115,12 @@ Eleven kinds, the complete expression surface of the grammar (§8, §10, §12.2,
 | EX_UNARY | `-` `~` `!` `*` `&` (§8.1 level 2) | UnaryOp tag, operand |
 | EX_BINARY | the 16 binary operators (§8.1) | BinaryOp tag, lhs, rhs |
 | EX_CAST | `e as T` (§8.7) | target Type, operand |
+| EX_SIZE_OF | `size_of(T)` compile-time byte size (§8.8) | operand Type |
 
 ```c
 typedef enum { EX_INT_LIT, EX_BOOL_LIT, EX_IDENT, EX_ARRAY_LIT,
                EX_STRUCT_LIT, EX_FIELD, EX_INDEX, EX_CALL, EX_UNARY,
-               EX_BINARY, EX_CAST } ExprKind;
+               EX_BINARY, EX_CAST, EX_SIZE_OF } ExprKind;
 
 typedef enum { U_NEG, U_BNOT, U_NOT, U_DEREF, U_ADDR } UnaryOp;    /* 5 */
 
@@ -152,6 +153,7 @@ typedef struct ExprS {
         struct { Expr *operand; } un;                            /* EX_UNARY */
         struct { Expr *lhs; Expr *rhs; } bin;                    /* EX_BINARY */
         struct { Type *ty; Expr *operand; } cast;                /* EX_CAST */
+        struct { Type *ty; } size_of;                            /* EX_SIZE_OF */
     } u;
 } Expr;   /* sizeof = 40, align 8 */
 
@@ -161,6 +163,7 @@ struct FieldInitS { Slice name; Expr *val; };   /* 16 bytes */
 - Position decides `*` (§12.3): prefix is U_DEREF inside EX_UNARY, infix is B_MUL inside EX_BINARY. There is one U_ADDR; its operand and any deref/index/field operands are lvalue-form expressions the checker restricts (§8.2).
 - EX_STRUCT_LIT (v0.2, §4.6; v0.3, §4.7): the literal is a primary whose span is its `{` token; the type comes from the position's expected type, exactly like an array literal, and the same expected type decides the reading: the full field list for a struct-typed position, exactly one named member for a union-typed position (§12.3). Entries are one contiguous FieldInit array (one arena bump); the checker enforces the full explicit field list (every field, declaration order) for a struct and the one-member form for a union (§7.1 here). The empty form `{ }` parses with ninits 0 and is rejected by the checker with its count message, in both readings.
 - EX_FIELD (v0.2, §4.6; §4.7): the base is a full expression (`x.f` on a binding, `(*p).f` after an explicit dereference, `a[i].f`); the selector is a source Slice, never copied. The node's span is its BASE's span (the START rule of §2, the same shape as EX_INDEX); the checker reports unknown-field and unknown-member errors at the node span.
+- EX_SIZE_OF (v0.4, syntax.md §8.8): the form `size_of(T)` — the reserved name, then `(`, then exactly one type, then `)`. No token and no keyword: `size_of` lexes as TK_IDENT (§3.3 of syntax.md is unchanged), and the parser recognizes the construct in primary position as this exact name followed by `(` — it is written like a call but is not one (§6.4). Every other use of the name parses as ordinary identifier material and is a checker rejection per §8.8 (the Name class: not a function, local, parameter, global, struct field or union member name): declaration names, the call statement (`size_of(S);` is an ST_CALL whose reserved callee the checker rejects — §7 has no expression statements, the Position class of §8.8), a bare read (EX_IDENT), a field selector, and an identifier in a type position. The operand is parsed by the same `type` rule as after `:`, `->` and `as` (§12.3): one TY_PRIM / TY_PTR / TY_ARRAY / TY_NAMED tree — an identifier names a struct or union type, never a variable or parameter (for a local n, `size_of(n)` is the checker's unknown-name-in-type-position rejection; the argument is never read as a value) — and `)` must follow it directly: `size_of()` and `size_of(Point, Cell)` are parser syntax errors (the argument list is exactly one type), as is an operand that cannot start a type (`size_of(0)`). The node's span is the `size_of` token (the START rule of §2). The payload is the operand Type tree and nothing else: the node stores no resolved size (§1). Contract: sema resolves and validates the operand type; codegen folds the byte size from the AST layout via its existing cg layout helpers and emits the u64 constant (§8.8: the value is a property of the type alone, no runtime code exists for the form). Postfix suffixes over the form parse (`size_of(S)[i]`, `size_of(S)(x)`) and are checker rejections, exactly like every postfix chain (§12.3).
 - EX_CALL.callee, EX_INDEX.base and EX_FIELD.base are full expressions: the grammar allows postfix chains such as `f(x)(y)`, `f(x)[i]` and `a[i].f.g` (§12.2), and deliberately accepts forms the checker rejects (§12.3) — only a top-level function name is callable (§6.4), only an array-typed expression is indexable (§8.2), and only a struct- or union-typed expression admits a field or member (§4.6, §4.7). The AST stores what was written; narrowing is semantic.
 - Sibling lists (args, elems, inits) are contiguous arrays: one arena bump per list; the parent stores the pointer and the u32 count.
 - There is no parentheses node and no operator-precedence node: the ladder of §8.1 is fully encoded by nesting EX_BINARY/EX_UNARY with their op tags.
@@ -255,11 +258,11 @@ The union material of §4.7, complete here: union parser and sema work is implem
 - EX_ARRAY_LIT, nested (`const_initializer = const_expression | const_array`), which is how `[2][3]u8` globals are built
 - EX_STRUCT_LIT, nested (`const_struct` in the grammar), which is how struct globals are built (every entry value is itself a constant initializer) and union globals (§4.7): exactly one entry, the named member, whose value is itself a constant initializer
 
-No EX_IDENT, EX_CALL, EX_INDEX, EX_FIELD, U_DEREF or U_ADDR node can appear in const position; the parser rejects them there. These are the ordinary expression nodes — no separate const-node family exists. Local `let` initializers (ST_LET.init) are unrestricted expressions (§5), including EX_ARRAY_LIT for array-typed bindings (§10) and EX_STRUCT_LIT for struct-typed (§4.6) and union-typed (§4.7) bindings. Compile-time evaluation of the subset (unbounded integers, per-`as` narrowing, fit check) is semantic work over these nodes.
+No EX_IDENT, EX_CALL, EX_SIZE_OF, EX_INDEX, EX_FIELD, U_DEREF or U_ADDR node can appear in const position; the parser rejects them there — for EX_SIZE_OF this is the §8.8 Position rule that a size_of form cannot appear in a constant initializer (§6.3 of syntax.md keeps its list closed, so globals cannot use it). These are the ordinary expression nodes — no separate const-node family exists. Local `let` initializers (ST_LET.init) are unrestricted expressions (§5), including EX_ARRAY_LIT for array-typed bindings (§10) and EX_STRUCT_LIT for struct-typed (§4.6) and union-typed (§4.7) bindings. Compile-time evaluation of the subset (unbounded integers, per-`as` narrowing, fit check) is semantic work over these nodes.
 
 ## 9. Coverage: docs/syntax.md to token and node kinds
 
-Every construct of docs/syntax.md v0.3, section by section; no gaps, nothing extra.
+Every construct of docs/syntax.md v0.4, section by section; no gaps, nothing extra.
 
 | syntax.md | representation |
 |---|---|
@@ -294,6 +297,7 @@ Every construct of docs/syntax.md v0.3, section by section; no gaps, nothing ext
 | §8.5 defined runtime edges | no nodes; semantics and backend |
 | §8.6 literal typing L1–L4 | EX_INT_LIT stores the raw magnitude; typing is semantic |
 | §8.7 casts `e as T` | EX_CAST (target Type node) |
+| §8.8 `size_of(T)`: exactly one type operand, result u64, compile-time constant | EX_SIZE_OF (operand Type tree, §5 here); no token and no keyword — the name lexes as TK_IDENT and is recognized by name + `(` in primary position; sema resolves and validates the operand, codegen folds the size via its existing cg layout helpers; no resolved size stored |
 | §9 pointers: deref, address-of, no arithmetic | U_DEREF, U_ADDR, TY_PTR; no other pointer forms |
 | §10 arrays: literal, indexing, no decay, no `.len` | EX_ARRAY_LIT, EX_INDEX, TY_ARRAY; no length or decay nodes |
 | §11 zero implicit behavior | checker guarantees; no AST fields |
@@ -378,8 +382,8 @@ Consistency with the pipeline of architecture.md §1–§2, stage by stage:
 
 - Lexer (stage 1): fills the token arena (§3.3 here); drops whitespace and comments (§3.1); owns line/col tracking; reports lexical errors through diag and aborts, so its output is always a well-formed token array ending in TK_EOF per file.
 - Parser (stage 2): walks the token array file by file; builds Program in the AST arena; enforces the grammar of §12.2 exactly, including the lvalue restriction on assignment targets and the const subset in DE_LET.init; resets the token arena as its last action. parser.h exposes the AST types and the parse entry point (architecture.md §2 anticipated src/ast.h for exactly this).
-- Semantic (stage 3): reads the tree read-only; everything it must add — per-expression types, resolved function ids, literal fit decisions, const-eval results, termination flags, the entry check — lives in its own structures, designed by the semantic task, never as AST fields.
-- Codegen (stage 4): reads the tree plus semantic facts; resets the AST arena last.
+- Semantic (stage 3): reads the tree read-only; everything it must add — per-expression types, resolved function ids, the size_of operand resolution and validation (§5 here), literal fit decisions, const-eval results, termination flags, the entry check — lives in its own structures, designed by the semantic task, never as AST fields.
+- Codegen (stage 4): reads the tree plus semantic facts; folds size_of forms into u64 constants from the AST layout via its existing cg layout helpers (§5 here); resets the AST arena last.
 - main: owns no arena; frees the source buffers after the run (IO).
 
 ## 12. Explicit limits

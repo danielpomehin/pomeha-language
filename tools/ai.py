@@ -2,8 +2,9 @@
 """Run from anywhere: python tools/ai.py <command>
 
   next             decide the next step and prepare archive(s) for the AI (use this)
-  done [--commit]  after the wave's patch is applied: run AI_CONTEXT/test.cmd and the tasks' Check: lines,
-                   then archive the wave (--commit also makes a git commit)
+  integrate        apply the current wave patch, run checks, and roll back automatically on failure
+  done [--no-commit]  after successful integration: archive the wave and make a git commit
+                   (--no-commit: archive only)
   replan           drop the unfinished waves back into the backlog and plan again
   index            rebuild AI_CONTEXT/INDEX.md
   check [patch]    git apply --check for a patch
@@ -22,9 +23,58 @@ SKIP = {".git", "node_modules", "__pycache__", ".venv", "venv", "dist", "build",
 SKIP_FILES = {".gitignore"}
 MAX_BYTES = 200_000
 CHUNK_KB = 300
-BUDGET_KB = 100
-MAX_WAVES, MAX_PER_WAVE, MAX_TASKS = 3, 5, 10
+BUDGET_KB = 40
+MAX_FILES = 3  # files a task may change
+MAX_WAVES, MAX_PER_WAVE, MAX_TASKS = 3, 5, 12
 rel = lambda p: Path(p).relative_to(ROOT).as_posix()
+
+
+SHELL_META = re.compile(r"[|;&<>`$()]")
+
+def run_checked_command(command, label):
+    """Run a simple executable + arguments only; require interactive approval."""
+    import shlex
+    if SHELL_META.search(command):
+        raise RuntimeError(f"{label} uses shell operators or expansion; run it manually or simplify it.")
+    argv = shlex.split(command, posix=(os.name != "nt"))
+    if not argv:
+        return 0, ""
+    print(f"\nCommand requested ({label}):\n  {command}")
+    if not sys.stdin.isatty():
+        raise RuntimeError("Refusing to run configured commands without an interactive terminal.")
+    if input("Run this command? [y/N] ").strip().lower() not in {"y", "yes"}:
+        raise RuntimeError(f"Command declined: {command}")
+    r = subprocess.run(argv, cwd=ROOT, capture_output=True, text=True)
+    return r.returncode, (r.stdout + r.stderr).strip()
+
+
+def git_paths_from_patches(patches):
+    paths = set()
+    for pf in patches:
+        if pf.exists():
+            paths.update(touched(pf))
+    return sorted(paths)
+
+
+def verify_wave_applied(tasks):
+    merged = PATCHES / "merged.patch"
+    if merged.is_file() and already_applied(merged):
+        return True
+    problems = []
+    for task in tasks:
+        pf = PATCHES / f"{task}.patch"
+        if not pf.is_file():
+            problems.append(f"missing patch for {task}: {rel(pf)}")
+        elif not already_applied(pf):
+            problems.append(f"{task}.patch is not applied (run git apply --recount {rel(pf)})")
+    if problems:
+        print("Cannot finish this wave:")
+        for problem in problems:
+            print("  - " + problem)
+        if merged.is_file():
+            print(f"  Or apply the integrator patch: git apply --recount {rel(merged)}")
+        return False
+    return True
 
 
 def project_files():
@@ -158,7 +208,7 @@ def make_zip(name, role, files=(), meta="", extra=None, patches=False, patch_lis
     OUT.mkdir(exist_ok=True)
     zp = OUT / f"{name}.zip"
     with zipfile.ZipFile(zp, "w", zipfile.ZIP_DEFLATED) as z:
-        for f in ("README.md", "PROJECT.md", "INDEX.md", "BACKLOG.md"):
+        for f in ("README.md", "PROJECT.md", "INDEX.md", "BACKLOG.md", "test.cmd"):
             if f == "INDEX.md" and index_text is not None:
                 z.writestr("AI_CONTEXT/INDEX.md", index_text)
             elif (CTX / f).exists():
@@ -191,27 +241,53 @@ def do_check(pf):
     return ok
 
 
+def patch_status(pf):
+    """Classify a patch against the current worktree: applied | applicable | conflict.
+
+    Primary signals are exact forward/reverse --check. A soft reverse with
+    --ignore-whitespace is used only as a fallback to reduce false negatives
+    when later edits shifted context slightly but the change is still present.
+    """
+    def run(args):
+        return subprocess.run(
+            ["git", "apply", "--check", "--recount"] + args + [str(pf)],
+            cwd=ROOT, capture_output=True, text=True
+        )
+
+    rev = run(["--reverse"])
+    if rev.returncode == 0:
+        return "applied"
+    fwd = run([])
+    if fwd.returncode == 0:
+        return "applicable"
+    # Soft reverse: tolerate whitespace/context drift after subsequent edits.
+    if run(["--reverse", "--ignore-whitespace"]).returncode == 0:
+        return "applied"
+    return "conflict"
+
+
 def already_applied(pf):
-    r = subprocess.run(["git", "apply", "--check", "--reverse", "--recount", str(pf)], cwd=ROOT,
-                       capture_output=True, text=True)
-    return r.returncode == 0
+    return patch_status(pf) == "applied"
 
 
 def show_apply(pfs):
-    print("Patch(es) ready to apply:")
-    done_already = [p for p in pfs if already_applied(p)]
-    if len(done_already) == len(pfs):
-        for p in pfs:
+    print("Patch status:")
+    all_applied = True
+    for p in pfs:
+        st = patch_status(p)
+        if st == "applied":
             print(f"  {rel(p)}: already applied")
+        elif st == "applicable":
+            print(f"  apply: git apply --recount {rel(p)}")
+            all_applied = False
+        else:
+            print(f"  {rel(p)}: conflict (neither applies nor reverses cleanly)")
+            all_applied = False
+    if all_applied:
+        print("All patches are already applied.")
         return True
-    oks = [do_check(p) for p in pfs]
-    if all(oks):
-        for p in pfs:
-            print(f"  git apply --recount {rel(p)}")
-        print("Then run your tests and commit.")
-    else:
-        print("Send this output and the patch to a chat (with the relevant files) and ask it to fix the failing hunks.")
-    return all(oks)
+    print("Apply only patches marked 'apply', then run next.")
+    return False
 
 
 def pack_start():
@@ -239,7 +315,7 @@ def pack_summarize(missing):
 
 
 def pack_plan():
-    meta = (f"Next task id: T{counter() + 1}\nTask budget: {BUDGET_KB} KB of Files plus Read per task (sizes are in INDEX.md)\n"
+    meta = (f"Next task id: T{counter() + 1}\nTask budget: {BUDGET_KB} KB of Files plus Read per task (sizes are in INDEX.md); at most {MAX_FILES} Files per task\n"
             f"Planning horizon: at most {MAX_WAVES} waves, {MAX_PER_WAVE} tasks per wave, {MAX_TASKS} tasks in total\n")
     print("Planning:")
     make_zip("plan", "plan", (), meta)
@@ -329,7 +405,14 @@ def validate_plan():
                 errors.append(f"{i['id']} has no Files")
             if not re.search(r"(?m)^Do:", i["text"]):
                 errors.append(f"{i['id']} has no Do")
+            if len(i["files"]) > MAX_FILES:
+                warns.append(f"{i['id']} changes {len(i['files'])} files (limit {MAX_FILES}): split it into smaller tasks")
+            if len(i["text"].splitlines()) > 12:
+                warns.append(f"{i['id']} is long ({len(i['text'].splitlines())} lines): split it into smaller tasks")
             for f in i["files"] + i["read"]:
+                fp = Path(f)
+                if fp.is_absolute() or ".." in fp.parts:
+                    errors.append(f"{i['id']} lists unsafe path {f}")
                 if f.startswith("AI_CONTEXT/"):
                     errors.append(f"{i['id']} lists {f}: AI_CONTEXT files are not task files")
             for f in i["files"] + i["read"]:
@@ -365,7 +448,11 @@ def validate_patches(tasks):
         pf = PATCHES / f"{t}.patch"
         if not pf.exists() or already_applied(pf):
             continue
-        extra = touched(pf) - set(v["files"]) - {f"AI_CONTEXT/summaries/{t}.txt"}
+        changed = touched(pf)
+        if not changed:
+            problems.append(f"{t}.patch contains no file changes")
+            continue
+        extra = changed - set(v["files"]) - {f"AI_CONTEXT/summaries/{t}.txt"}
         if extra:
             problems.append(f"{t}.patch changes files outside the task's Files: {', '.join(sorted(extra))}")
         r = subprocess.run(["git", "apply", "--check", "--recount", str(pf)], cwd=ROOT, capture_output=True, text=True)
@@ -426,7 +513,9 @@ def cmd_next():
                 print(f"Automatic merge not possible ({why}).")
                 return pack_merge(tasks)
     if show_apply([final]):
-        print("When the patch is applied: python tools/ai.py done")
+        print("Recommended: python tools/ai.py integrate")
+        print("This applies the wave patch, runs checks, and automatically rolls it back if checks fail.")
+        print("After success: python tools/ai.py done --skip-tests")
 
 
 def pack_fix(failures):
@@ -495,39 +584,142 @@ def run_checks(tasks):
     if not jobs:
         print("No AI_CONTEXT/test.cmd and no Check: lines: nothing to run.")
     failures = []
+    results = {}  # normalized command -> (rc, output): an identical command runs once per `done`
+    norm = lambda c: " ".join(c.split())
     for label, cmd, t in jobs:
-        print(f"Running {label}: {cmd}")
-        r = subprocess.run(cmd, shell=True, cwd=ROOT, capture_output=True, text=True)
-        if r.returncode == 0:
-            print("  passed")
-            continue
-        out = (r.stdout + r.stderr).strip()
-        print("  FAILED (exit %d):" % r.returncode)
-        print("    " + "\n    ".join(out.splitlines()[-15:]))
-        failures.append({"label": label, "cmd": cmd, "rc": r.returncode, "output": out, "task": t})
+        key = norm(cmd)
+        if key in results:
+            rc, out = results[key]
+            print(f"Skipping {label}: same command already ran ({'passed' if rc == 0 else 'FAILED'}): {cmd}")
+        else:
+            print(f"Running {label}: {cmd}")
+            try:
+                rc, out = run_checked_command(cmd, label)
+            except RuntimeError as e:
+                rc, out = 126, str(e)
+            results[key] = (rc, out)
+            if rc == 0:
+                print("  passed")
+                # a chain `a && b` that passed also proves each of its parts
+                for part in re.split(r"\s*&&\s*", cmd):
+                    results.setdefault(norm(part), (0, ""))
+            else:
+                print("  FAILED (exit %d):" % rc)
+                print("    " + "\n    ".join(out.splitlines()[-15:]))
+        if rc != 0:
+            failures.append({"label": label, "cmd": cmd, "rc": rc, "output": out, "task": t})
     return failures
+
+
+def cmd_integrate():
+    """Apply the current wave patch, run its checks, and roll it back on failure."""
+    if not TASKS.exists():
+        sys.exit("nothing to integrate (no AI_CONTEXT/TASKS.md)")
+    tasks = parse_tasks()
+    merged = PATCHES / "merged.patch"
+    if merged.is_file():
+        patch = merged
+    elif len(tasks) == 1:
+        patch = PATCHES / f"{next(iter(tasks))}.patch"
+    else:
+        sys.exit("merged.patch is missing; run python tools/ai.py next first")
+
+    if already_applied(patch):
+        sys.exit(f"{rel(patch)} is already applied; run python tools/ai.py done")
+    check = subprocess.run(
+        ["git", "apply", "--check", "--recount", str(patch)],
+        cwd=ROOT, capture_output=True, text=True
+    )
+    if check.returncode:
+        sys.exit("Integration pre-check failed; nothing was changed.\\n" + (check.stderr or check.stdout).strip())
+
+    applied = subprocess.run(
+        ["git", "apply", "--recount", str(patch)],
+        cwd=ROOT, capture_output=True, text=True
+    )
+    if applied.returncode:
+        sys.exit("git apply failed; Git did not complete the patch application.\\n" +
+                 (applied.stderr or applied.stdout).strip())
+
+    print(f"Applied {rel(patch)}. Running wave checks...")
+    failures = run_checks(tasks)
+    if not failures:
+        print("All checks passed.")
+        print("Finish and archive with: python tools/ai.py done --skip-tests")
+        return
+
+    # Preserve diagnostic output before attempting rollback.
+    report = []
+    for failure in failures:
+        report.append(f"## {failure['label']} — exit {failure['rc']}\\n")
+        report.append(f"$ {failure['cmd']}\\n")
+        report.append(failure["output"] + "\\n")
+    report_text = "\\n".join(report)
+    (CTX / "INTEGRATION_FAILURE.txt").write_text(report_text, encoding="utf-8")
+
+    reverse_check = subprocess.run(
+        ["git", "apply", "--reverse", "--check", "--recount", str(patch)],
+        cwd=ROOT, capture_output=True, text=True
+    )
+    if reverse_check.returncode:
+        print("CHECKS FAILED, but automatic rollback pre-check also failed.")
+        print("No reverse patch was attempted, to avoid overwriting subsequent edits.")
+        print(f"Diagnostics: {rel(CTX / 'INTEGRATION_FAILURE.txt')}")
+        print(f"Manual recovery: inspect `git diff` and {rel(patch)}.")
+        sys.exit(1)
+
+    rollback = subprocess.run(
+        ["git", "apply", "--reverse", "--recount", str(patch)],
+        cwd=ROOT, capture_output=True, text=True
+    )
+    if rollback.returncode:
+        print("CHECKS FAILED and automatic rollback failed.")
+        print("Do not continue until the worktree has been inspected.")
+        print((rollback.stderr or rollback.stdout).strip())
+        print(f"Diagnostics: {rel(CTX / 'INTEGRATION_FAILURE.txt')}")
+        sys.exit(2)
+
+    print("Checks failed. The integration patch has been automatically rolled back.")
+    print(f"Diagnostics saved to: {rel(CTX / 'INTEGRATION_FAILURE.txt')}")
+    print("Send INTEGRATION_FAILURE.txt and the failed merged.patch to the Integrator chat.")
+    print("Ask it to fix the integration; then save the replacement as AI_CONTEXT/patches/merged.patch.")
+    print("The original task patches and task plan were preserved.")
+    sys.exit(1)
 
 
 def cmd_done(skip_tests=False, commit=False):
     if not TASKS.exists():
         sys.exit("nothing to finish (no AI_CONTEXT/TASKS.md)")
+    tasks = parse_tasks()
+    if not verify_wave_applied(tasks):
+        sys.exit(1)
     if not skip_tests:
-        failures = run_checks(parse_tasks())
+        failures = run_checks(tasks)
         if failures:
             print("Cycle not archived.")
             pack_fix(failures)
             print("(to skip the checks: python tools/ai.py done --skip-tests)")
             sys.exit(1)
+
+    merged_patch = PATCHES / "merged.patch"
+    if merged_patch.is_file() and already_applied(merged_patch):
+        patch_files = [merged_patch]
+    else:
+        patch_files = [PATCHES / f"{t}.patch" for t in tasks]
+    changed_paths = git_paths_from_patches(patch_files)
+    if not changed_paths:
+        sys.exit("No changed paths found in wave patches; refusing to archive.")
+
     items, backlog = read_plan()
-    w = min(i["wave"] for i in items)
-    cur = [i for i in items if i["wave"] == w]
-    rest = [i for i in items if i["wave"] != w]
+    wave = min(i["wave"] for i in items)
+    cur = [i for i in items if i["wave"] == wave]
+    rest = [i for i in items if i["wave"] != wave]
     ids = sorted(int(i["id"][1:]) for i in cur)
     dest = HIST / f"T{ids[0]}-T{ids[-1]}"
-    dest.mkdir(parents=True, exist_ok=True)
+    if dest.exists():
+        sys.exit(f"archive already exists: {rel(dest)}; refusing to overwrite it")
+    dest.mkdir(parents=True, exist_ok=False)
     (dest / "TASKS.md").write_text("".join(i["text"] + "\n" for i in cur), encoding="utf-8")
-    for pf in PATCHES.glob("*.patch"):
-        pf.unlink()  # the applied changes live in your git commit
     with LOG.open("a", encoding="utf-8") as f:
         for i in cur:
             f.write(f"{i['id']} {i['title']}\n")
@@ -546,12 +738,19 @@ def cmd_done(skip_tests=False, commit=False):
             BACKLOG.write_text(body + "\n", encoding="utf-8")
     COUNTER.write_text(str(max(counter(), ids[-1])), encoding="utf-8")
     cmd_index()
-    print(f"Wave archived to {rel(dest)}." + (f" {len({i['wave'] for i in rest})} planned wave(s) left." if rest else " Plan finished."))
+
     if commit:
-        msg = f"Wave {w}: " + "; ".join(f"{i['id']} {i['title']}" for i in cur)
-        r = subprocess.run("git add -A && git commit -q -m " + subprocess.list2cmdline([msg]), shell=True, cwd=ROOT,
-                           capture_output=True, text=True)
-        print("Committed: " + msg if r.returncode == 0 else "git commit failed: " + (r.stderr or r.stdout).strip())
+        msg = f"Wave {wave}: " + "; ".join(f"{i['id']} {i['title']}" for i in cur)
+        r = subprocess.run(["git", "add", "--", *changed_paths], cwd=ROOT, capture_output=True, text=True)
+        if r.returncode == 0:
+            r = subprocess.run(["git", "commit", "-m", msg], cwd=ROOT, capture_output=True, text=True)
+        if r.returncode != 0:
+            print("git commit FAILED (wave archived; commit manually): " + (r.stderr or r.stdout).strip())
+        else:
+            print("Committed only wave files: " + ", ".join(changed_paths))
+    for pf in PATCHES.glob("*.patch"):
+        pf.unlink()
+    print(f"Wave archived to {rel(dest)}." + (f" {len({i['wave'] for i in rest})} planned wave(s) left." if rest else " Plan finished."))
     print("Run: python tools/ai.py next")
 
 
@@ -579,8 +778,10 @@ if __name__ == "__main__":
         sys.exit(__doc__)
     if a[0] == "next":
         cmd_next()
+    elif a[0] == "integrate":
+        cmd_integrate()
     elif a[0] == "done":
-        cmd_done("--skip-tests" in a, "--commit" in a)
+        cmd_done("--skip-tests" in a, "--no-commit" not in a)
     elif a[0] == "replan":
         cmd_replan()
     elif a[0] == "index":

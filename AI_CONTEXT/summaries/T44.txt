@@ -1,0 +1,2 @@
+tests/selfhost/corpus/a3_sizeof.pomeha | Corpus program: size_of facts for primitives, pointers, arrays, structs, unions via 30 numbered checks; expected Linux exit 0.
+tools/corpus_check.sh | Corpus check script: builds the compiler, compiles a2_* and a3_*.pomeha for uefi and linux, checks expected Linux exit codes.
