@@ -58,7 +58,8 @@ void arena_reset(Arena *a)
 static const char * const TOK_NAME[TK_EOF + 1] = {
     /* keywords */
     "'as'", "'break'", "'continue'", "'else'", "'false'", "'fn'",
-    "'if'", "'let'", "'mut'", "'return'", "'struct'", "'true'", "'while'",
+    "'if'", "'let'", "'mut'", "'return'", "'struct'", "'true'", "'union'",
+    "'while'",
     /* primitive type names */
     "'bool'", "'i8'", "'i16'", "'i32'", "'i64'",
     "'u8'", "'u16'", "'u32'", "'u64'",

@@ -23,12 +23,13 @@ typedef struct { u32 off; u32 len; } Slice;             /* 8 bytes */
 
 /* TokenKind — the fixed order of docs/ast.md §3.1, stored as u8. The list
    enumerates 30 symbol kinds (syntax.md §3.5 has 30 symbols since v0.2), so
-   the kinds number 55: 13 keywords + 9 type names + TK_IDENT + TK_INT_LIT
+   the kinds number 56: 14 keywords + 9 type names + TK_IDENT + TK_INT_LIT
    + 30 + TK_EOF. */
 typedef enum {
     /* keywords (syntax.md §3.3) */
     TK_AS, TK_BREAK, TK_CONTINUE, TK_ELSE, TK_FALSE, TK_FN,
-    TK_IF, TK_LET, TK_MUT, TK_RETURN, TK_STRUCT, TK_TRUE, TK_WHILE,
+    TK_IF, TK_LET, TK_MUT, TK_RETURN, TK_STRUCT, TK_TRUE, TK_UNION,
+    TK_WHILE,
     /* primitive type names (syntax.md §3.3) */
     TK_T_BOOL, TK_T_I8, TK_T_I16, TK_T_I32, TK_T_I64,
     TK_T_U8, TK_T_U16, TK_T_U32, TK_T_U64,
@@ -44,7 +45,7 @@ typedef enum {
     TK_EOF
 } TokenKind;
 
-_Static_assert(TK_EOF == 54, "TokenKind must match the ast.md 3.1 fixed-order list");
+_Static_assert(TK_EOF == 55, "TokenKind must match the ast.md 3.1 fixed-order list");
 
 /* Token (docs/ast.md §3.2, exact layout). */
 typedef struct {

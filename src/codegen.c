@@ -22,7 +22,10 @@
    - struct fields (syntax.md §4.6, addition A1) are pure base+offset
      addressing: a field view carries one constant displacement, loads and
      stores keep the field's own width, and struct globals are laid out in
-     .rodata/.data with their padding bytes present. No ABI change: a
+     .rodata/.data with their padding bytes present. Composite initializers
+     (a struct literal inside a struct literal, an array-of-struct literal)
+     emit member-by-member into the binding's own bytes, locals and
+     globals alike. No ABI change: a
      struct never crosses a call boundary (storage, not a value).
 
    The program handed in is assumed sema-clean (architecture.md §1: stage 4
@@ -1522,6 +1525,39 @@ static void scan_call(Codegen *g, const Expr *e)
     }
 }
 
+/* slot budget of one initializer member: members are emitted sequentially
+   into the binding's storage, so the budget is the max of one member
+   emission; a nested struct literal or array-of-struct literal recurses
+   into its own members (the same rule the emission applies), a scalar
+   counts its gen_expr_slot span as usual */
+static u32 init_budget(Codegen *g, const Expr *e, const CGTyS *t)
+{
+    u32 n = 0, i;
+    if (t->t.kind == 3) {
+        if (!e || e->kind != EX_STRUCT_LIT)
+            return fail(g, "internal: struct binding without struct literal"), 0;
+        if (e->u.slit.ninits != t->t.nfields)
+            return fail(g, "internal: struct literal field count mismatch"), 0;
+        for (i = 0; i < t->t.nfields; i++) {
+            u32 es = init_budget(g, e->u.slit.inits[i].val, t->t.fields[i].ty);
+            if (es > n) n = es;
+        }
+        return n;
+    }
+    if (t->t.kind == 2) {
+        if (!e || e->kind != EX_ARRAY_LIT)
+            return fail(g, "internal: array binding without array literal"), 0;
+        if (e->u.arr.nelems != t->t.alen)
+            return fail(g, "internal: array literal length mismatch"), 0;
+        for (i = 0; i < e->u.arr.nelems; i++) {
+            u32 es = init_budget(g, &e->u.arr.elems[i], t->t.sub);
+            if (es > n) n = es;
+        }
+        return n;
+    }
+    return is_foldable(e) ? 0 : expr_size(g, e);
+}
+
 /* per-function pre-pass: locals, slot budget, outgoing area */
 static int scan_stmt(Codegen *g, const Stmt *st, u32 *temps);
 
@@ -1560,21 +1596,22 @@ static int scan_stmt(Codegen *g, const Stmt *st, u32 *temps)
             return fail(g, "internal: struct binding without struct literal");
         if (ty->t.kind == 3) {
             /* field values are emitted sequentially into the binding's
-               storage; their slot budget is the max of one entry (like
-               array elements) */
+               storage; the slot budget is the max of one member emission,
+               recursing into nested struct literals and array-of-struct
+               literals (like array elements) */
             if (st->u.let.init->u.slit.ninits != ty->t.nfields)
                 return fail(g, "internal: struct literal field count mismatch");
             for (i = 0; i < ty->t.nfields; i++) {
-                u32 es = is_foldable(st->u.let.init->u.slit.inits[i].val)
-                         ? 0 : expr_size(g, st->u.let.init->u.slit.inits[i].val);
+                u32 es = init_budget(g, st->u.let.init->u.slit.inits[i].val,
+                                     ty->t.fields[i].ty);
                 if (es > *temps) *temps = es;
             }
             return 0;
         }
         if (st->u.let.init && st->u.let.init->kind == EX_ARRAY_LIT) {
             for (i = 0; i < st->u.let.init->u.arr.nelems; i++) {
-                u32 es = is_foldable(&st->u.let.init->u.arr.elems[i])
-                         ? 0 : expr_size(g, &st->u.let.init->u.arr.elems[i]);
+                u32 es = init_budget(g, &st->u.let.init->u.arr.elems[i],
+                                     ty->t.sub);
                 if (es > *temps) *temps = es;   /* elements are sequential */
             }
         } else if (st->u.let.init) {
@@ -2104,6 +2141,40 @@ static int gen_expr_slot(Codegen *g, const Expr *e, const CGTyS *hint, u32 base)
     return fail(g, "internal: invalid expression node");
 }
 
+/* one member of a composite initializer into the binding's storage at off
+   from rsp (the runtime analog of emit_const_data): a nested struct
+   literal or array-of-struct literal recurses into the member's own
+   bytes, a scalar takes the normal gen_value_reg path and one store at
+   the member's width; interior padding bytes of the storage are never
+   written and never read (the same rule as the .rodata/.data layout) */
+static int gen_member_init(Codegen *g, const Expr *e, const CGTyS *t, u32 off)
+{
+    u32 i;
+    if (t->t.kind == 3) {
+        if (!e || e->kind != EX_STRUCT_LIT)
+            return fail(g, "internal: struct binding without struct literal");
+        if (e->u.slit.ninits != t->t.nfields)
+            return fail(g, "internal: struct literal field count mismatch");
+        for (i = 0; i < t->t.nfields; i++)
+            if (gen_member_init(g, e->u.slit.inits[i].val, t->t.fields[i].ty,
+                                off + t->t.fields[i].off)) return 1;
+        return 0;
+    }
+    if (t->t.kind == 2) {
+        if (!e || e->kind != EX_ARRAY_LIT)
+            return fail(g, "internal: array binding without array literal");
+        if (e->u.arr.nelems != t->t.alen)
+            return fail(g, "internal: array literal length mismatch");
+        for (i = 0; i < e->u.arr.nelems; i++)
+            if (gen_member_init(g, &e->u.arr.elems[i], t->t.sub,
+                                off + (u32)(i * t->t.elem_size))) return 1;
+        return 0;
+    }
+    if (gen_value_reg(g, e, t, RG_RAX, 0)) return 1;
+    mov_mr(g, RG_RSP, (s32)off, RG_RAX, t->t.width);
+    return 0;
+}
+
 /* ---- statements ---- */
 
 static int gen_block(Codegen *g, const Block *b);
@@ -2115,35 +2186,26 @@ static int gen_stmt(Codegen *g, const Stmt *st)
         CGVar *v = var_lookup(g, st->u.let.name);
         if (!v) return fail(g, "internal: unknown local");
         if (v->ty->t.kind == 2) {
-            /* array literal into the binding's storage (syntax.md §10) */
+            /* array literal into the binding's storage (syntax.md §10):
+               one value per element; struct elements recurse
+               member-by-member into the element's own bytes */
             const Expr *init = st->u.let.init;
-            const CGTyS *et = v->ty->t.sub;
-            u32 esz = v->ty->t.elem_size;
-            u32 i;
             if (!init || init->kind != EX_ARRAY_LIT)
                 return fail(g, "internal: array binding without array literal");
             if (init->u.arr.nelems != v->ty->t.alen)
                 return fail(g, "internal: array literal length mismatch");
-            for (i = 0; i < init->u.arr.nelems; i++) {
-                if (gen_value_reg(g, &init->u.arr.elems[i], et, RG_RAX, 0)) return 1;
-                mov_mr(g, RG_RSP, (s32)(v->off + i * esz), RG_RAX, et->t.width);
-            }
+            if (gen_member_init(g, init, v->ty, v->off)) return 1;
         } else if (v->ty->t.kind == 3) {
             /* struct literal into the binding's storage: one store per
-               field, at the field's own width and offset (syntax.md §4.6) */
+               scalar field, at the field's own width and offset (syntax.md
+               §4.6); nested struct literals and array-of-struct literals
+               recurse member-by-member into the member's own bytes */
             const Expr *init = st->u.let.init;
-            u32 i;
             if (!init || init->kind != EX_STRUCT_LIT)
                 return fail(g, "internal: struct binding without struct literal");
             if (init->u.slit.ninits != v->ty->t.nfields)
                 return fail(g, "internal: struct literal field count mismatch");
-            for (i = 0; i < init->u.slit.ninits; i++) {
-                const CGField *f = &v->ty->t.fields[i];
-                if (gen_value_reg(g, init->u.slit.inits[i].val, f->ty,
-                                  RG_RAX, 0)) return 1;
-                mov_mr(g, RG_RSP, (s32)(v->off + f->off), RG_RAX,
-                       f->ty->t.width);
-            }
+            if (gen_member_init(g, init, v->ty, v->off)) return 1;
         } else {
             if (gen_value_reg(g, st->u.let.init, v->ty, RG_RAX, 0)) return 1;
             mov_mr(g, RG_RSP, (s32)v->off, RG_RAX, 8);

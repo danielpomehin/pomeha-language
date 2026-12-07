@@ -22,3 +22,7 @@ T20 Record D1-D8 outcomes in selfhosting.md
 T21 Addition A1 struct: syntax v0.2 and C implementation
 T22 Linux entry stub: emit exit_group
 T23 A2 union: syntax spec v0.3
+T24 Codegen: nested struct literals and array-of-struct literals
+T25 Union keyword in the lexer
+T26 Union AST design in ast.md
+T27 size_of(T) spec, syntax v0.4

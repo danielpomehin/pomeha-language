@@ -94,14 +94,14 @@ static void err_at(const char *src, u32 line, u32 col, const char *name)
 
 static void test_keywords(void)
 {
-    static const int ks[13] = { TK_AS, TK_BREAK, TK_CONTINUE, TK_ELSE,
+    static const int ks[14] = { TK_AS, TK_BREAK, TK_CONTINUE, TK_ELSE,
         TK_FALSE, TK_FN, TK_IF, TK_LET, TK_MUT, TK_RETURN, TK_STRUCT,
-        TK_TRUE, TK_WHILE };
+        TK_TRUE, TK_UNION, TK_WHILE };
     int i, ok = 1;
-    ok = lex("as break continue else false fn if let mut return struct true while") == 0;
+    ok = lex("as break continue else false fn if let mut return struct true union while") == 0;
     ck(ok, "keywords: clean run");
-    ck(N == 14 && kind_is(13, TK_EOF), "keywords: 13 tokens then EOF");
-    for (i = 0; i < 13; i++) {
+    ck(N == 15 && kind_is(14, TK_EOF), "keywords: 14 tokens then EOF");
+    for (i = 0; i < 14; i++) {
         char buf[64];
         sprintf(buf, "keywords: kind %d", i);
         ck(kind_is(i, ks[i]), buf);
@@ -110,7 +110,7 @@ static void test_keywords(void)
        span_is(3, 1, 19) && span_is(4, 1, 24) && span_is(5, 1, 30) &&
        span_is(6, 1, 33) && span_is(7, 1, 36) && span_is(8, 1, 40) &&
        span_is(9, 1, 44) && span_is(10, 1, 51) && span_is(11, 1, 58) &&
-       span_is(12, 1, 63) && span_is(13, 1, 68),
+       span_is(12, 1, 63) && span_is(13, 1, 69) && span_is(14, 1, 74),
        "keywords: spans 1-based, byte columns");
 }
 
@@ -139,6 +139,27 @@ static void test_struct_and_dot(void)
     /* '.' is a single-character symbol: no two-character form starts with it */
     ck(lex("..") == 0 && N == 3 && kind_is(0, TK_DOT) && kind_is(1, TK_DOT),
        "dot: maximal munch stops at one character");
+}
+
+/* ---- union keyword (docs/syntax.md v0.3 §3.3, §4.7) ---- */
+
+static void test_union(void)
+{
+    ck(lex("union") == 0 && N == 2 && kind_is(0, TK_UNION),
+       "union: reserved word");
+    ck(lex("unionx unions Union") == 0 && N == 4 &&
+       ident_is(0, "unionx") && ident_is(1, "unions") && ident_is(2, "Union"),
+       "union: exact match, longer words stay identifiers");
+    ck(lex("union Cell { whole: u64, byte: u8, halves: [2]u32 }") == 0 &&
+       N == 19 && kind_is(0, TK_UNION) && ident_is(1, "Cell") &&
+       kind_is(2, TK_LBRACE) && ident_is(3, "whole") &&
+       kind_is(4, TK_COLON) && kind_is(5, TK_T_U64) && kind_is(6, TK_COMMA) &&
+       ident_is(7, "byte") && kind_is(8, TK_COLON) && kind_is(9, TK_T_U8) &&
+       kind_is(10, TK_COMMA) && ident_is(11, "halves") &&
+       kind_is(12, TK_COLON) && kind_is(13, TK_LBRACKET) && int_is(14, 2, 0) &&
+       kind_is(15, TK_RBRACKET) && kind_is(16, TK_T_U32) &&
+       kind_is(17, TK_RBRACE),
+       "union: declaration lexes as keyword + identifiers");
 }
 
 static void test_type_names(void)
@@ -448,7 +469,7 @@ static void test_errors(void)
     }
 }
 
-/* ---- smoke test: every one of the 55 kinds appears in one stream ---- */
+/* ---- smoke test: every one of the 56 kinds appears in one stream ---- */
 
 static const char *SMOKE =
     "// every construct lexes\n"
@@ -456,7 +477,9 @@ static const char *SMOKE =
     "let mut POKED: u64 = 0;\n"
     "let MASK: [4]u8 = [1, 2, 4, 8];\n"
     "struct Point { x: u32, y: u32 }\n"
+    "union Cell { whole: u64, byte: u8, halves: [2]u32 }\n"
     "let mut ORIGIN: Point = { x: 0, y: 0 };\n"
+    "let mut CELL: Cell = { whole: 0 };\n"
     "fn poke(addr: u64, byte: u8) {\n"
     "    let p: *u8 = addr as *u8;\n"
     "    *p = byte;\n"
@@ -473,6 +496,7 @@ static const char *SMOKE =
     "        }\n"
     "    }\n"
     "    ORIGIN.y = ORIGIN.x;\n"
+    "    CELL.byte = CELL.halves[0];\n"
     "    let neg: i64 = -1;\n"
     "    let s16: i16 = -2;\n"
     "    let u16v: u16 = 0xFFFF;\n"
@@ -488,7 +512,7 @@ static void test_smoke_all_kinds(void)
     memset(seen, 0, sizeof seen);
     ck(lex(SMOKE) == 0, "smoke: clean run");
     ck(kind_is(N - 1, TK_EOF), "smoke: ends in EOF");
-    ck(span_is(N - 1, 30, 1), "smoke: EOF span on the final line");
+    ck(span_is(N - 1, 33, 1), "smoke: EOF span on the final line");
     for (i = 0; i < N; i++) {
         if (T[i].pad != 0)
             ok = 0;
@@ -506,6 +530,7 @@ int main(void)
 {
     test_keywords();
     test_struct_and_dot();
+    test_union();
     test_type_names();
     test_identifiers();
     test_reserved_prefix_identifiers();

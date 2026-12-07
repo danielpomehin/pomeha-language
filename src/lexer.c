@@ -1,6 +1,6 @@
 /* lexer.c — pomeha stage 1: bytes -> token stream (architecture.md §1–§2).
-   Recognizes every token form of docs/syntax.md v0.2 §3: whitespace,
-   comments, identifiers, the 22 reserved words, integer literals
+   Recognizes every token form of docs/syntax.md v0.3 §3: whitespace,
+   comments, identifiers, the 23 reserved words, integer literals
    (decimal/hex/binary) and the 30 symbols. Maximal munch (§3.6); reserved
    words are matched exactly before identifier classification. The first
    lexical error is recorded in the lexer state and stops the run: no token
@@ -8,26 +8,27 @@
 
 #include "lexer.h"
 
-/* Reserved words: 13 keywords + 9 type names, exact match (syntax.md §3.3). */
-static const struct { const char *s; u8 len; u8 kind; } RESERVED[22] = {
+/* Reserved words: 14 keywords + 9 type names, exact match (syntax.md §3.3). */
+static const struct { const char *s; u8 len; u8 kind; } RESERVED[23] = {
     {"as",       2, TK_AS},        {"break",  5, TK_BREAK},
     {"continue", 8, TK_CONTINUE},  {"else",   4, TK_ELSE},
     {"false",    5, TK_FALSE},     {"fn",     2, TK_FN},
     {"if",       2, TK_IF},        {"let",    3, TK_LET},
     {"mut",      3, TK_MUT},       {"return", 6, TK_RETURN},
     {"struct",   6, TK_STRUCT},    {"true",   4, TK_TRUE},
-    {"while",    5, TK_WHILE},     {"bool",   4, TK_T_BOOL},
-    {"i8",       2, TK_T_I8},      {"i16",    3, TK_T_I16},
-    {"i32",      3, TK_T_I32},     {"i64",    3, TK_T_I64},
-    {"u8",       2, TK_T_U8},      {"u16",    3, TK_T_U16},
-    {"u32",      3, TK_T_U32},     {"u64",    3, TK_T_U64},
+    {"union",    5, TK_UNION},     {"while",  5, TK_WHILE},
+    {"bool",     4, TK_T_BOOL},    {"i8",     2, TK_T_I8},
+    {"i16",      3, TK_T_I16},     {"i32",    3, TK_T_I32},
+    {"i64",      3, TK_T_I64},     {"u8",     2, TK_T_U8},
+    {"u16",      3, TK_T_U16},     {"u32",    3, TK_T_U32},
+    {"u64",      3, TK_T_U64},
 };
 
 /* Kind of the reserved word matching s[0..len), or -1. */
 static int reserved_lookup(const u8 *s, u32 len)
 {
     u32 i;
-    for (i = 0; i < 22; i++) {
+    for (i = 0; i < 23; i++) {
         if (RESERVED[i].len == len) {
             u32 j;
             for (j = 0; j < len && (u8)RESERVED[i].s[j] == s[j]; j++) {}

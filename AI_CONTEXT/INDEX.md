@@ -5,18 +5,18 @@ README.md | 121L 6K | Project overview: priorities, language summary with exampl
 USAGE.md | 14L 1K | Human-side workflow: run tools/ai.py next, upload the zips, save AI output to the printed paths, apply the patch, run done (runs test.cmd).
 build.sh | 40L 1K | POSIX sh: builds src/*.c into build/pomeha; test mode builds each tests/test_*.c with src/*.c except main.c, runs them, exits nonzero on any failure.
 docs/architecture.md | 118L 8K | Compiler architecture (locked v0.1): pipeline stages, src/ module layout, error reporting, target abstraction, self-hosting note, deferred items.
-docs/ast.md | 373L 28K | AST and token design (v0.2): token struct, node kinds and C11 layouts including structs (TY_NAMED, DE_STRUCT, EX_FIELD, EX_STRUCT_LIT), syntax coverage table, static arena memory model.
+docs/ast.md | 390L 38K | AST and token design v0.3: union via DE_STRUCT is_union flag; TY_NAMED, EX_STRUCT_LIT, EX_FIELD reused; TK_UNION; sema layout facts.
 docs/backend.md | 140L 16K | Backend (locked v0.1): direct x86_64 machine-code emission, pipeline, instruction encoding, register policy, ABI abstraction, UEFI PE32+ target (section 6), Linux ELF64 target (section 7), non-goals.
 docs/selfhosting.md | 218L 37K | Self-hosting design and porting plan: language needs of the compiler, additions A1-A4, porting order, section 8 review items D1-D8 with recorded outcomes (resolved 2026-12-06).
-docs/syntax.md | 666L 45K | Language spec pomeha v0.3: design rules, lexical syntax, types including struct (4.6) and union (4.7), bindings, expressions, section 13 record.
+docs/syntax.md | 708L 51K | Language spec pomeha v0.4: lexical syntax, types with struct (4.6) and union (4.7), bindings, expressions, size_of (8.8), section 13 record.
 docs/testing.md | 51L 3K | Test approach (locked v0.1): layers (host unit tests, UEFI QEMU+OVMF integration, Linux native integration), directory layout, how to add and run tests.
-src/codegen.c | 2468L 84K | Entry stub splits on the ABI descriptor: with shadow space 0 (SysV, Linux only) _Start calls main, moves the i32 result to RDI, loads 231 into RAX and emits the exit_group syscall per backend.md section 7.2, with no ret, so _Start never returns and the process exits with main's return value; new syscall_instr helper (0F 05); UEFI path unchanged.
+src/codegen.c | 2530L 87K | Entry stub splits on the ABI descriptor: with shadow space 0 (SysV, Linux only) _Start calls main, moves the i32 result to RDI, loads 231 into RAX and emits the exit_group syscall per backend.md section 7.2, with no ret, so _Start never returns and the process exits with main's return value; new syscall_instr helper (0F 05); UEFI path unchanged.
 src/codegen.h | 164L 8K | Stage 4 interface header: codegen entry points, UEFI and Linux target descriptors, pe and elf_write image writers, integer argument register count (6 for SysV), stack argument base.
 src/elf.c | 167L 7K | ELF64 SysV image writer for the Linux target: descriptor values, header-page layout, one fixup patch pass, static ABS64, explicit errors, zero dependencies.
-src/lexer.c | 308L 10K | 22 reserved words including struct; '.' symbol; header comments reflect v0.2 counts.
-src/lexer.h | 94L 4K | TK_STRUCT and TK_DOT in the fixed order; TokenKind numbers 55; static assert TK_EOF == 54; comment corrected.
+src/lexer.c | 309L 10K | Stage 1 lexer: 23 reserved words including union per syntax.md v0.3 §3, exact match before identifier classification, sticky first-error stop.
+src/lexer.h | 95L 4K | Stage 1 interface: TK_UNION in the fixed keyword order; TokenKind numbers 56; static assert TK_EOF == 55.
 src/main.c | 458L 15K | Compiler driver: build mode with --target uefi or linux, runs the pipeline stages, writes the PE32+ or ELF64 image; usage and unknown-target errors.
-src/parser.c | 1621L 46K | struct declarations, named types, brace literals, field suffixes in postfix and lvalue; count_decls and program dispatch struct.
+src/parser.c | 1622L 46K | struct declarations, named types, brace literals, field suffixes in postfix and lvalue; count_decls and program dispatch struct.
 src/parser.h | 222L 11K | TY_NAMED, EX_FIELD, EX_STRUCT_LIT, FieldInit (16 bytes), Field, DE_STRUCT member; asserts updated.
 src/pe.c | 264L 11K | UEFI descriptor values and PE32+ writer: layout, one fixup patch pass, .reloc when ABS64 exists, image serialization.
 src/sema.c | 2320L 72K | struct resolution, layout facts, field access, struct literal checks, storage-only rejections; CTX_PTR exempts pointer targets.
@@ -25,9 +25,10 @@ tests/linux_main.pomeha | 17L 1K | Linux integration sample: main returns i32 40
 tests/selfhost/corpus/a1_struct_decl.pomeha | 41L 2K | Corpus program: struct declarations with primitive, pointer, array and nested fields, full initializers, field access and assignment; expected Linux exit code 0.
 tests/selfhost/corpus/a1_struct_errors.pomeha | 101L 3K | Corpus of 11 struct error cases with exact stderr texts; case 1 active, the rest commented out.
 tests/selfhost/corpus/a1_struct_layout.pomeha | 39L 2K | Corpus program: struct layout facts via field-address differences; expected Linux exit code 0.
+tests/selfhost/corpus/a1_struct_nested.pomeha | 41L 2K | (no summary)
 tests/test_codegen.c | 1048L 36K | test_struct: hand-built structs, field addressing byte patterns, padded .rodata/.data globals.
 tests/test_elf.c | 658L 20K | Host tests with own main for elf.c: ELF and program header fields, section layout, fixup resolution incl. ABS64, explicit section 7 error paths.
-tests/test_lexer.c | 523L 21K | 13-keyword test, struct/dot tests; smoke source covers all 55 kinds, EOF span updated.
+tests/test_lexer.c | 548L 22K | Host lexer unit tests: 14-keyword test, union exact-match and declaration cases, smoke source covering all 56 kinds, EOF span.
 tests/test_parser.c | 1366L 54K | struct declaration, literal and field-access cases with exact errors; top-level dispatch messages updated.
 tests/test_sema.c | 1089L 49K | test_structs: accept paths plus exact spans and messages for every §4.6 rejection.
 tests/uefi_main.pomeha | 18L 1K | Minimal UEFI integration sample: main stores u64 42 (40 + 2, computed at run time) at 0x1000000; address and expected bytes in comments.

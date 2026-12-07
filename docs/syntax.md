@@ -1,10 +1,10 @@
-Status: v0.3 (2026-12-06; v0.2 by task T21, union by task T23; each under the §13 process)
+Status: v0.4 (2026-12-06; v0.2 by task T21, union by task T23, size_of by task T27; each under the §13 process)
 
-# pomeha v0.3 — Language Syntax
+# pomeha v0.4 — Language Syntax
 
-Normative syntax definition for pomeha (task T1; revised by T21 and T23). One choice per construct, no alternatives. Compile target: x86_64. Compiler targets, stated identically in all design docs: first target UEFI x86_64 (PE32+), second Linux x86_64 (ELF64), QEMU+OVMF test-only (docs/backend.md, docs/testing.md). Source files: ASCII, extension `.pomeha`.
+Normative syntax definition for pomeha (task T1; revised by T21, T23 and T27). One choice per construct, no alternatives. Compile target: x86_64. Compiler targets, stated identically in all design docs: first target UEFI x86_64 (PE32+), second Linux x86_64 (ELF64), QEMU+OVMF test-only (docs/backend.md, docs/testing.md). Source files: ASCII, extension `.pomeha`.
 
-v0.2 added exactly one construct to locked v0.1: `struct` (addition A1, docs/selfhosting.md §3, accepted as decision D1). v0.3 adds exactly one construct to v0.2: `union` (addition A2, docs/selfhosting.md §3, accepted as decision D2). Everything else is unchanged v0.2 text. No other construct (size_of, builtin, ...) is added or specced (§13).
+v0.2 added exactly one construct to locked v0.1: `struct` (addition A1, docs/selfhosting.md §3, accepted as decision D1). v0.3 added exactly one construct to v0.2: `union` (addition A2, docs/selfhosting.md §3, accepted as decision D2). v0.4 adds exactly one construct to v0.3: `size_of` (addition A3, docs/selfhosting.md §3, accepted as decision D3), specified in §8.8. Everything else is unchanged v0.3 text. No other construct (builtin, ...) is added or specced (§13).
 
 ## 1. Design rules
 
@@ -265,6 +265,48 @@ The only context-driven typing rule. It applies to literal constants, never to t
 
 - These are the only conversions in the language. Typed values never convert implicitly anywhere (§11).
 
+### 8.8 `size_of(T)` — compile-time byte size of a type (v0.4)
+
+- Syntax: `size_of(T)` — the name `size_of`, then `(`, then exactly one type T (§4), then `)`. It is written like a call but is not one (§6.4): `size_of` is a construct of the language, not a function, and functions are not values. `size_of` is not a keyword and §3.3 is unchanged; the name is reserved for this construct and cannot be used as an identifier — not as a function, local, parameter, global, struct field or union member name (§3.2). Any such use is a compile error.
+- Parsing: after `size_of(` the parser expects a type, exactly like the type positions after `:`, `->` and `as` (§12.3): it reads one `type` (§12.2), then `)`. An identifier in this position names a struct or union type (§12.3), never a variable or parameter. This is the one grammar addition of v0.4; it adds no token and no keyword (§3). `size_of()` and `size_of(Point, Cell)` are syntax errors: the argument list is exactly one type.
+- Result: the value of `size_of(T)` is the byte size of the type T, a compile-time constant; its type is u64, exactly, everywhere. The value follows §4 and nothing else: a primitive — its byte width from the §4.1 table, with `size_of(bool)` = 1 (§4.2); a pointer `*T` — 8 for every T, including pointer-to-pointer (`**T` is `*` applied to `*T`, §4.3); an array `[N]T` — N · size_of(T), elements contiguous with no padding between them (§4.4); a struct S — its size per §4.6, the final field offset rounded up to the struct's alignment, padding bytes included; a union U — its size per §4.7, the largest member size rounded up to the union's alignment, padding bytes included. §4.4 and §4.6 write this value as `size(T)` in prose; the expression form is the `size_of(T)` defined here. The value is a property of the type alone: the same T has the same size everywhere in the program (types are global, §2, §4.6, §4.7).
+- Evaluation: the checker computes the value from the layout rules of §4 at compile time; no runtime code exists for it and nothing is evaluated at run time (§8.3 does not apply — there are no operands to order). Wherever the form appears it is the u64 constant with that value; for constant folding (§8.6 L3) a `size_of(T)` form counts as one more constant leaf, so an expression built from `size_of` forms, literals, unary `-`/`~`, the constant operators and `as` casts folds to a single u64 constant.
+- Typing: the result is an ordinary u64-typed expression; every §8.2 rule applies to it unchanged. `n * size_of(Expr)` requires n: u64; a literal operand takes its type by L2 (§8.6); `size_of(S) as u32` follows §8.7. It is not a literal: the fit rules of §8.6 do not retype it, and assigning it to a non-u64 binding (`let m: u32 = size_of(u8);`) is a type error. It is a primary expression (§8.1 level 1): no new operator, no new precedence.
+- Where it may be used: anywhere in a function body an expression may be written — a local initializer, an assignment right side, a call argument, a return value, an array index (§8.2 `e[i]`), an array-literal element (§10), an operand of any operator that accepts u64, and a condition through a comparison (§7.1). Where it may not be used: as a statement by itself — `size_of(S);` is rejected (§7: no expression statements); in a constant initializer — the §6.3 list is closed, so globals cannot use it; in a type — an array bound stays an integer literal (§4.4).
+- Rejected programs (each a compile error), by class. Form: zero or more than one argument, an argument that cannot start a type (`size_of(0)`). Name: an unknown name in type position (`size_of(Nosuch)`; for a local n, `size_of(n)` is this error — write the type, the argument is never read as a value); any use of `size_of` as an identifier (§3.2). Position: a size_of form in statement position (§7); a size_of form in a constant initializer (§6.3) or in a type (§4.4). Type: the u64 result assigned, passed, returned or compared where another type is required (no conversion, §11.1).
+- Examples (each value follows §4; the struct and union values match the examples of §4.6, §4.7 and §15):
+
+| expression | value |
+|---|---|
+| `size_of(bool)`, `size_of(u8)`, `size_of(i8)` | 1 |
+| `size_of(u16)`, `size_of(i16)` | 2 |
+| `size_of(u32)`, `size_of(i32)` | 4 |
+| `size_of(u64)`, `size_of(i64)`, `size_of(*u8)`, `size_of(**u8)`, `size_of(*Point)` | 8 |
+| `size_of([4]u8)` | 4 |
+| `size_of([2][3]u8)` | 6 |
+| `size_of([10]Point)` with `struct Point { x: u32, y: u32 }` (§15) | 80 |
+| `size_of(S)` with the §4.6 struct `S { a: u8, b: u32, c: u16 }` | 12 |
+| `size_of(Outer)` with the §15 declarations of `Inner` and `Outer` | 40 |
+| `size_of(V)` with the §4.7 union `V { a: [3]u8, b: u16 }` | 4 |
+| `size_of(Cell)` with the §15 union `Cell { whole: u64, byte: u8, halves: [2]u32 }` | 8 |
+
+```text
+// Arena-style sizing with size_of: strides come from the types themselves.
+struct Entry { kind: u8, value: u64 }        // kind@0, value@8; alignment 8; size 16
+
+fn entries_bytes(n: u64) -> u64 {
+    let stride: u64 = size_of(Entry);        // the u64 constant, computed by the checker
+    return n * stride;                       // stride from the type, not a hand-kept constant
+}
+
+fn round_up8(n: u64) -> u64 {                // the multiple-of-8 stride check (selfhosting.md §3 A3)
+    if n % 8 == 0 {
+        return n;
+    }
+    return n + (8 - n % 8);
+}
+```
+
 ## 9. Pointers
 
 - `*T` is the only pointer form: no const/mut variants, no references, no function pointers.
@@ -435,7 +477,7 @@ Deferred (may be proposed later, one construct at a time, each justified against
 - Organization: modules, imports, namespaces, separate compilation units, headers.
 - Misc: `const` items (immutable globals cover constants), `sizeof`/`typeof`, generics, reflection, exceptions/panics/unwinding, defer/RAII, trailing commas, underscore separators, literal suffixes, octal literals, block comments, non-ASCII source, type inference, shadowing, deferred or uninitialized declarations, a null literal, `.len`, array assignment/passing/return, pointer arithmetic, pointer subtraction and ordering.
 
-Record of the §13 checks for the accepted additions (one construct per revision, each its own design task, each justified against priorities 1–3 in §14): v0.2 `struct` — addition A1 (docs/selfhosting.md §3), accepted as decision D1, specced by T21. v0.3 `union` — addition A2 (docs/selfhosting.md §3: untagged, size = largest member, alignment = max member alignment, no tag, no checking, the tag discipline beside the union), accepted as decision D2; the exact syntax was deferred to this design task by D7 and is fixed by §4.7; specced by T23. A3 `size_of` and A4 `builtin fn` remain future additions under this rule; no other deferred item is affected by this revision.
+Record of the §13 checks for the accepted additions (one construct per revision, each its own design task, each justified against priorities 1–3 in §14): v0.2 `struct` — addition A1 (docs/selfhosting.md §3), accepted as decision D1, specced by T21. v0.3 `union` — addition A2 (docs/selfhosting.md §3: untagged, size = largest member, alignment = max member alignment, no tag, no checking, the tag discipline beside the union), accepted as decision D2; the exact syntax was deferred to this design task by D7 and is fixed by §4.7; specced by T23. v0.4 `size_of` — addition A3 (docs/selfhosting.md §3: a compile-time constant for any type, result u64, no runtime code; the priority argument stands in selfhosting.md §3 and decision D3), accepted as decision D3; the exact syntax was deferred to this design task by D7 and is fixed by §8.8 (`size_of(T)`, the call form, the name reserved); specced by T27. A4 `builtin fn` remains a future addition under this rule; with this revision `sizeof` leaves the §13 deferred Misc list (superseded by §8.8; `typeof` stays deferred); no other deferred item is affected by this revision.
 
 ## 14. Rationale (priorities 1–3)
 
