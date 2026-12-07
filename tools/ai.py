@@ -3,13 +3,15 @@
 
   next             decide the next step and prepare archive(s) for the AI (use this)
   integrate        apply the current wave patch, run checks, and roll back automatically on failure
-  done [--no-commit]  after successful integration: archive the wave and make a git commit
-                   (--no-commit: archive only)
+  done [--no-commit] [--skip-tests]  after successful integration: archive the wave and make a
+                   git commit (--no-commit: archive only). Checks are skipped only when
+                   `integrate` recorded a pass for exactly the current patch hashes.
   replan           drop the unfinished waves back into the backlog and plan again
   index            rebuild AI_CONTEXT/INDEX.md
   check [patch]    git apply --check for a patch
+  audit            pack the whole project for an audit chat (only when no plan is active)
 """
-import os, re, shutil, subprocess, sys, zipfile
+import hashlib, json, os, re, shlex, shutil, subprocess, sys, zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -17,6 +19,8 @@ CTX = ROOT / "AI_CONTEXT"
 PATCHES, SUMS, HIST = CTX / "patches", CTX / "summaries", CTX / "history"
 PROJECT, TASKS, LOG, BACKLOG, COUNTER = (CTX / n for n in
                                           ("PROJECT.md", "TASKS.md", "LOG.md", "BACKLOG.md", "counter.txt"))
+STATE = CTX / "state.json"                # applied-wave record, passed checks, approved test.cmd changes
+ALLOWED_FILE = CTX / "patch_allowed.json"  # per-patch allowed path sets, written by pack_fix
 OUT = ROOT / "_packs"
 SKIP = {".git", "node_modules", "__pycache__", ".venv", "venv", "dist", "build",
         "_packs", "target", ".idea", ".vscode"}
@@ -27,6 +31,7 @@ BUDGET_KB = 40
 MAX_FILES = 3  # files a task may change
 MAX_WAVES, MAX_PER_WAVE, MAX_TASKS = 3, 5, 12
 rel = lambda p: Path(p).relative_to(ROOT).as_posix()
+TEST_CMD = "AI_CONTEXT/test.cmd"
 
 
 SHELL_META = re.compile(r"[|;&<>`$()]")
@@ -48,17 +53,103 @@ def run_checked_command(command, label):
     return r.returncode, (r.stdout + r.stderr).strip()
 
 
+# ---- patch paths (from git apply itself) and state file --------------------
+
+def sha256_file(p):
+    return hashlib.sha256(Path(p).read_bytes()).hexdigest()
+
+
+def patch_hashes():
+    """sha256 of every patch file currently in AI_CONTEXT/patches."""
+    if not PATCHES.is_dir():
+        return {}
+    return {p.name: sha256_file(p) for p in sorted(PATCHES.glob("*.patch"))}
+
+
+def load_state():
+    try:
+        return json.loads(STATE.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+
+
+def save_state(st):
+    CTX.mkdir(exist_ok=True)
+    STATE.write_text(json.dumps(st, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+
+
+def clear_state():
+    if STATE.exists():
+        STATE.unlink()
+    if ALLOWED_FILE.exists():
+        ALLOWED_FILE.unlink()
+
+
+def record_applied(ids, names):
+    """Remember that this wave was verified as applied (task ids + wave patch hashes)."""
+    st = load_state()
+    hashes = patch_hashes()
+    st["tasks"] = ids
+    st["applied"] = {n: hashes[n] for n in names if n in hashes}
+    save_state(st)
+
+
+def record_checks_passed():
+    st = load_state()
+    st["checks"] = patch_hashes()
+    save_state(st)
+
+
+def wave_patch_names(tasks):
+    merged = PATCHES / "merged.patch"
+    if merged.is_file():
+        return ["merged.patch"]
+    return [f"{t}.patch" for t in sorted(tasks)]
+
+
+def patch_paths(pf):
+    """Files a patch would change, as reported by git apply itself.
+
+    Unlike a scan for `diff --git` lines this also sees plain unified-diff
+    sections (only ---/+++ headers), which git apply happily applies.
+    Returns None if git apply cannot read the patch.
+    """
+    r = subprocess.run(["git", "apply", "--numstat", "-z", "--recount", str(pf)],
+                       cwd=ROOT, capture_output=True, text=True)
+    if r.returncode != 0:
+        return None
+    out = set()
+    for tok in r.stdout.split("\0"):
+        tok = tok.strip()
+        if not tok:
+            continue
+        m = re.match(r"^(?:-|\d+)\t(?:-|\d+)\t?(.*)$", tok, re.S)
+        p = (m.group(1) if m else tok).strip()
+        if p:
+            out.add(p)
+    return out
+
+
 def git_paths_from_patches(patches):
     paths = set()
     for pf in patches:
         if pf.exists():
-            paths.update(touched(pf))
+            pp = patch_paths(pf)
+            if pp:
+                paths.update(pp)
     return sorted(paths)
 
 
 def verify_wave_applied(tasks):
+    ids = sorted(tasks)
+    st = load_state()
+    hashes = patch_hashes()
+    rec = st.get("applied") or {}
+    if st.get("tasks") == ids and rec and all(hashes.get(n) == h for n, h in rec.items()):
+        return True  # an earlier run verified this exact wave as applied
     merged = PATCHES / "merged.patch"
     if merged.is_file() and already_applied(merged):
+        record_applied(ids, wave_patch_names(tasks))
         return True
     problems = []
     for task in tasks:
@@ -74,8 +165,148 @@ def verify_wave_applied(tasks):
         if merged.is_file():
             print(f"  Or apply the integrator patch: git apply --recount {rel(merged)}")
         return False
+    record_applied(ids, wave_patch_names(tasks))
     return True
 
+
+# ---- patch validation -------------------------------------------------------
+
+def hard_denied(path):
+    """Paths no AI patch may ever change: tools/, AI_CONTEXT/prompts/ and .git* files."""
+    parts = Path(path).parts
+    return (parts[0] == "tools"
+            or (parts[0] == "AI_CONTEXT" and len(parts) > 1 and parts[1] == "prompts")
+            or any(x.startswith(".git") for x in parts))
+
+
+def patch_sections(pf, target):
+    """Patch sections (diff --git / plain unified headers) whose header lines name target."""
+    text = pf.read_text(encoding="utf-8", errors="replace")
+    parts = re.split(r"(?m)^(?=diff --git |--- (?:a/|\./)|--- /dev/null)", text)
+    return [p for p in parts if p.strip() and any(target in ln for ln in p.splitlines()[:3])]
+
+
+def confirm_test_cmd_change(pf, label, problems):
+    """A patch that changes AI_CONTEXT/test.cmd must be shown to and confirmed by the user."""
+    st = load_state()
+    h = sha256_file(pf)
+    if (st.get("approved") or {}).get(pf.name) == h:
+        return  # this exact patch version was already approved
+    print(f"\n{label} changes {TEST_CMD}. The changed section(s):")
+    secs = patch_sections(pf, TEST_CMD)
+    text = "\n".join(secs) if secs else pf.read_text(encoding="utf-8", errors="replace")
+    lines = text.splitlines()
+    print("\n".join(lines[:60]) + ("\n... (truncated)" if len(lines) > 60 else ""))
+    if not sys.stdin.isatty():
+        problems.append(f"{label} changes {TEST_CMD} and needs your confirmation; "
+                        f"re-run in an interactive terminal (or review the file by hand)")
+        return
+    if input(f"Accept this change to {TEST_CMD}? [y/N] ").strip().lower() not in {"y", "yes"}:
+        problems.append(f"{label} changes {TEST_CMD}: not approved")
+        return
+    st.setdefault("approved", {})[pf.name] = h
+    save_state(st)
+
+
+def allowed_for_task(v):
+    return set(v["files"]) | {f"AI_CONTEXT/summaries/{v['id']}.txt"}
+
+
+def allowed_for_merged(tasks):
+    out = set()
+    for v in tasks.values():
+        out |= allowed_for_task(v)
+    return out
+
+
+def fix_summaries_name(mx):
+    n = len(list(SUMS.glob(f"T{mx}-fix*.txt"))) + 1
+    return f"AI_CONTEXT/summaries/T{mx}-fix{n}.txt"
+
+
+def start_allowed(i):
+    out = {f"AI_CONTEXT/summaries/T0-{i}.txt"}
+    if i == 1:  # start-1 also creates PROJECT.md and test.cmd
+        out |= {"AI_CONTEXT/PROJECT.md", TEST_CMD}
+    return out
+
+
+def allowed_for_patch(pf, tasks):
+    """The allowed path set for one patch file; a sidecar written by pack_fix wins."""
+    name = pf.name
+    if ALLOWED_FILE.exists():
+        try:
+            sidecar = json.loads(ALLOWED_FILE.read_text(encoding="utf-8"))
+            if name in sidecar:
+                return set(sidecar[name])
+        except Exception:
+            pass
+    if name == "merged.patch":
+        return allowed_for_merged(tasks) | {TEST_CMD}
+    if name == "fix.patch":
+        try:
+            items, _ = read_plan()
+            wave = min(i["wave"] for i in items)
+            mx = max(int(i["id"][1:]) for i in items if i["wave"] == wave)
+            return {TEST_CMD, fix_summaries_name(mx)}
+        except SystemExit:
+            return {TEST_CMD}
+    m = re.fullmatch(r"start-(\d+)\.patch", name)
+    if m:
+        return start_allowed(int(m.group(1)))
+    if name == "summarize.patch":
+        return {f"AI_CONTEXT/summaries/T{counter()}-s1.txt"}
+    m = re.fullmatch(r"(T\d+)\.patch", name)
+    if m and m.group(1) in tasks:
+        return allowed_for_task(tasks[m.group(1)])
+    return None
+
+
+def validate_patch_file(pf, allowed, label):
+    """Validate one patch: parseable by git apply, only allowed paths, no hard-denied
+    paths, user confirmation for AI_CONTEXT/test.cmd, applies cleanly when unapplied."""
+    problems = []
+    if not pf.is_file():
+        return problems
+    paths = patch_paths(pf)
+    if paths is None:
+        r = subprocess.run(["git", "apply", "--check", "--recount", str(pf)], cwd=ROOT,
+                           capture_output=True, text=True)
+        problems.append(f"{label}: git apply cannot read the patch: "
+                        + ((r.stderr or r.stdout).strip().splitlines() or ["?"])[0])
+        return problems
+    if not paths:
+        problems.append(f"{label} contains no file changes")
+    denied = sorted(p for p in paths if hard_denied(p))
+    if denied:
+        problems.append(f"{label} changes files it must never change: {', '.join(denied)} "
+                        f"(tools/, AI_CONTEXT/prompts/ and .git* files are off limits for AI patches)")
+    if allowed is not None:
+        extra = sorted(set(paths) - set(allowed) - set(denied))
+        if extra:
+            problems.append(f"{label} changes files outside its allowed set: {', '.join(extra)}")
+    if TEST_CMD in paths:
+        confirm_test_cmd_change(pf, label, problems)
+    if not already_applied(pf):
+        r = subprocess.run(["git", "apply", "--check", "--recount", str(pf)], cwd=ROOT,
+                           capture_output=True, text=True)
+        if r.returncode != 0:
+            problems.append(f"{label} does not apply: "
+                            + ((r.stderr or r.stdout).strip().splitlines() or ["?"])[0])
+    return problems
+
+
+def validate_patches(tasks):
+    problems = []
+    for t in sorted(tasks):
+        pf = PATCHES / f"{t}.patch"
+        if not pf.exists() or already_applied(pf):
+            continue
+        problems += validate_patch_file(pf, allowed_for_task(tasks[t]), f"{t}.patch")
+    return problems
+
+
+# ---- packing ----------------------------------------------------------------
 
 def project_files():
     try:
@@ -146,7 +377,7 @@ def counter():
 
 
 def _paths(part, key):
-    fm = re.search(rf"(?m)^{key}:\s*(.*)$", part)
+    fm = re.search(rf"(?m)^{key}:[ \t]*(.*)$", part)
     out, new = [], []
     for f in (fm.group(1).split(",") if fm else []):
         is_new = "(new)" in f
@@ -290,14 +521,19 @@ def show_apply(pfs):
     return False
 
 
-def pack_start():
-    cmd_index()
+def chunk_project_files():
     chunks, size = [[]], 0
     for p in project_files():
         sz = (ROOT / p).stat().st_size
         if chunks[-1] and size + sz > CHUNK_KB * 1024:
             chunks.append([]); size = 0
         chunks[-1].append(p); size += sz
+    return chunks
+
+
+def pack_start():
+    cmd_index()
+    chunks = chunk_project_files()
     print(f"PROJECT.md does not exist yet. Initialization, {len(chunks)} archive(s):")
     for i, ch in enumerate(chunks, 1):
         meta = (f"Part {i} of {len(chunks)}\nOutput patch file: start-{i}.patch\n"
@@ -353,15 +589,14 @@ def pack_tasks(tasks, pending):
     print("Message for each: Follow PROMPT.md. Then run next.")
 
 
-def touched(pf):
-    return set(re.findall(r"(?m)^diff --git a/(\S+) b/", pf.read_text(encoding="utf-8")))
-
-
 def auto_merge(tasks):
     """Disjoint task patches need no integrator: concatenate and verify with git apply --check."""
     seen = {}
     for t in tasks:
-        for f in touched(PATCHES / f"{t}.patch"):
+        pp = patch_paths(PATCHES / f"{t}.patch")
+        if pp is None:
+            return f"{t}.patch cannot be read by git apply"
+        for f in pp:
             if f in seen:
                 return f"{f} is changed by both {seen[f]} and {t}"
             seen[f] = t
@@ -442,27 +677,11 @@ def validate_plan():
     return errors, warns
 
 
-def validate_patches(tasks):
-    problems = []
-    for t, v in tasks.items():
-        pf = PATCHES / f"{t}.patch"
-        if not pf.exists() or already_applied(pf):
-            continue
-        changed = touched(pf)
-        if not changed:
-            problems.append(f"{t}.patch contains no file changes")
-            continue
-        extra = changed - set(v["files"]) - {f"AI_CONTEXT/summaries/{t}.txt"}
-        if extra:
-            problems.append(f"{t}.patch changes files outside the task's Files: {', '.join(sorted(extra))}")
-        r = subprocess.run(["git", "apply", "--check", "--recount", str(pf)], cwd=ROOT, capture_output=True, text=True)
-        if r.returncode != 0:
-            problems.append(f"{t}.patch does not apply: " + (r.stderr or r.stdout).strip().splitlines()[0])
-    return problems
-
-
 def cmd_next():
     PATCHES.mkdir(parents=True, exist_ok=True)
+    waves_done = len([d for d in HIST.iterdir() if d.is_dir()]) if HIST.is_dir() else 0
+    if waves_done and waves_done % 5 == 0:
+        print(f"{waves_done} waves archived: consider an audit (python tools/ai.py audit).")
     cmd_index()
     left = []
     for p in sorted(PATCHES.glob("start-*.patch")):
@@ -472,13 +691,32 @@ def cmd_next():
         else:
             left.append(p)
     if left:
+        problems = []
+        for p in left:
+            i = int(re.search(r"start-(\d+)", p.name).group(1))
+            problems += validate_patch_file(p, start_allowed(i), p.name)
+        if problems:
+            print("Problems with initialization patches:")
+            for q in problems:
+                print("  -", q)
+            print("Send these lines to that chat and ask for a corrected patch, then run next.")
+            return
         return show_apply(left)
     if not PROJECT.exists():
         return pack_start()
     missing = cmd_index()
     sp = PATCHES / "summarize.patch"
     if missing:
-        return show_apply([sp]) if sp.exists() else pack_summarize(missing)
+        if sp.exists():
+            problems = validate_patch_file(sp, allowed_for_patch(sp, {}), "summarize.patch")
+            if problems:
+                print("Problems with summarize.patch:")
+                for q in problems:
+                    print("  -", q)
+                print("Send these lines to the summarizer chat and ask for a corrected patch, then run next.")
+                return
+            return show_apply([sp])
+        return pack_summarize(missing)
     if sp.exists():
         sp.unlink()
     if not TASKS.exists():
@@ -493,6 +731,15 @@ def cmd_next():
         print("Send these lines to the planner chat and ask for a corrected TASKS.md (or fix the file by hand), then run next.")
         return
     tasks = parse_tasks()
+    fp = PATCHES / "fix.patch"
+    if fp.exists():
+        problems = validate_patch_file(fp, allowed_for_patch(fp, tasks), "fix.patch")
+        if problems:
+            print("Problems with fix.patch:")
+            for q in problems:
+                print("  -", q)
+            print("Send the problem and the patch back to the fixer chat, then run next.")
+            return
     problems = validate_patches(tasks)
     if problems:
         print("Problems with saved patches:")
@@ -512,13 +759,26 @@ def cmd_next():
             if why:
                 print(f"Automatic merge not possible ({why}).")
                 return pack_merge(tasks)
+    problems = validate_patch_file(final, allowed_for_patch(final, tasks), rel(final))
+    if problems:
+        print(f"Problems with {rel(final)}:")
+        for q in problems:
+            print("  -", q)
+        print("Send the problem and the patch back to the chat that produced it, then run next.")
+        return
     if show_apply([final]):
         print("Recommended: python tools/ai.py integrate")
         print("This applies the wave patch, runs checks, and automatically rolls it back if checks fail.")
-        print("After success: python tools/ai.py done --skip-tests")
+        print("After success: python tools/ai.py done")
 
 
-def pack_fix(failures):
+def pack_fix(failures, replace=False):
+    """Build _packs/fix.zip from check failures.
+
+    replace=False: the wave is applied; the reply is fix.patch on top of it.
+    replace=True:  the wave patch failed integration and was rolled back; the reply
+                   REPLACES the failed merged.patch (base = pre-wave state).
+    """
     tasks = parse_tasks()
     pfiles = set(project_files())
     alltext = "\n".join(f["output"] for f in failures)
@@ -527,7 +787,8 @@ def pack_fix(failures):
     changed = {}
     for t in ids:
         pf = PATCHES / f"{t}.patch"
-        changed[t] = touched(pf) if pf.exists() else set(tasks[t]["files"])
+        pp = patch_paths(pf) if pf.exists() else None
+        changed[t] = set(pp) if pp else set(tasks[t]["files"])
     suspects = {f: [t for t in ids if f in changed[t]] for f in mentioned}
     owners = sorted({f["task"] for f in failures if f["task"]}, key=lambda x: int(x[1:]))
     sus_tasks = sorted({t for ts in suspects.values() for t in ts} | set(owners), key=lambda x: int(x[1:]))
@@ -542,16 +803,33 @@ def pack_fix(failures):
     files = sorted(files)
     omitted = [f for f in cycle if f not in files]
     mx = int(ids[-1][1:])
-    n = len(list(SUMS.glob(f"T{mx}-fix*.txt"))) + 1
-    meta = (f"Task: fix failures found after applying the patches of this cycle ({', '.join(ids)})\n"
-            + "".join(f"Failed: {f['label']}: {f['cmd']} (exit {f['rc']})\n" for f in failures)
-            + "Details in TEST_OUTPUT.txt. A 'check Tn' is the acceptance command of task Tn; fix the code, change the check only if it is wrong.\n"
-            + "Files named in the output and the tasks that changed them: "
-            + ("; ".join(f"{f} <- {', '.join(ts) or 'no task of this cycle'}" for f, ts in suspects.items()) or "none found")
-            + (f"\nFiles changed in this cycle but not included (too large, ask for them by path if needed): {', '.join(omitted)}" if omitted else "")
-            + "\nOutput patch file: fix.patch (against the current state: the cycle's patches are already applied)\n"
-            f"Summaries file (only if the role of a file changed): AI_CONTEXT/summaries/T{mx}-fix{n}.txt\n")
+    sums_name = fix_summaries_name(mx)
+    if replace:
+        meta = ("Task: fix the integration failure of the current wave patch: checks failed and the patch was rolled back\n"
+                + "".join(f"Failed: {f['label']}: {f['cmd']} (exit {f['rc']})\n" for f in failures)
+                + "Details in TEST_OUTPUT.txt. The base files in this archive are the state BEFORE the wave:\n"
+                "the wave patches are NOT applied. Output patch file: merged.patch — it REPLACES the failed\n"
+                "patch (the user saves it over AI_CONTEXT/patches/merged.patch): your ONE patch must contain\n"
+                "ALL changes of the wave's task patches plus the fixes for the failures (merge them like the\n"
+                "Integrator role does). Do not apply the failed patch yourself and do not create fix.patch:\n"
+                "python tools/ai.py integrate applies your single patch.\n"
+                "A 'check Tn' is the acceptance command of task Tn; fix the code, change the check only if it is wrong.\n"
+                + "Files named in the output and the tasks that changed them: "
+                + ("; ".join(f"{f} <- {', '.join(ts) or 'no task of this cycle'}" for f, ts in suspects.items()) or "none found")
+                + (f"\nFiles changed in this cycle but not included (too large, ask for them by path if needed): {', '.join(omitted)}" if omitted else "")
+                + f"\nSummaries file (only if the role of a file changed): {sums_name}\n")
+    else:
+        meta = (f"Task: fix failures found after applying the patches of this cycle ({', '.join(ids)})\n"
+                + "".join(f"Failed: {f['label']}: {f['cmd']} (exit {f['rc']})\n" for f in failures)
+                + "Details in TEST_OUTPUT.txt. A 'check Tn' is the acceptance command of task Tn; fix the code, change the check only if it is wrong.\n"
+                + "Files named in the output and the tasks that changed them: "
+                + ("; ".join(f"{f} <- {', '.join(ts) or 'no task of this cycle'}" for f, ts in suspects.items()) or "none found")
+                + (f"\nFiles changed in this cycle but not included (too large, ask for them by path if needed): {', '.join(omitted)}" if omitted else "")
+                + "\nOutput patch file: fix.patch (against the current state: the cycle's patches are already applied)\n"
+                + f"Summaries file (only if the role of a file changed): {sums_name}\n")
     plist = []
+    if replace and (PATCHES / "merged.patch").exists():
+        plist.append((PATCHES / "merged.patch", "AI_CONTEXT/patches/merged.patch"))
     for t in (sus_tasks or ids):
         pf = PATCHES / f"{t}.patch"
         if pf.exists():
@@ -568,25 +846,45 @@ def pack_fix(failures):
     for o in owners:
         print(f"  check of {o} failed")
     make_zip("fix", "fix", files, meta, {"TEST_OUTPUT.txt": text, "TASKS.md": wave_text(tasks)}, patch_list=plist)
+    allowed = set(files) | {TEST_CMD, sums_name}
+    if replace:
+        allowed |= allowed_for_merged(tasks)
+        sidecar = {"merged.patch": sorted(allowed)}
+    else:
+        sidecar = {"fix.patch": sorted(allowed)}
+    ALLOWED_FILE.write_text(json.dumps(sidecar, indent=1, sort_keys=True) + "\n", encoding="utf-8")
     if kb(files) > BUDGET_KB:
         print(f"  [LARGE: {kb(files)} KB of files]")
-    print("Upload _packs/fix.zip to a new chat, message: Follow PROMPT.md. Save the patch as AI_CONTEXT/patches/fix.patch,")
-    print("apply it (git apply --recount AI_CONTEXT/patches/fix.patch), then run: python tools/ai.py done")
+    if replace:
+        print("Upload _packs/fix.zip to a new chat, message: Follow PROMPT.md.")
+        print("Save its patch as AI_CONTEXT/patches/merged.patch (it REPLACES the failed patch), then run:")
+        print("python tools/ai.py integrate")
+    else:
+        print("Upload _packs/fix.zip to a new chat, message: Follow PROMPT.md. Save the patch as AI_CONTEXT/patches/fix.patch,")
+        print("apply it (git apply --recount AI_CONTEXT/patches/fix.patch), then run: python tools/ai.py done")
 
 
 def run_checks(tasks):
-    """AI_CONTEXT/test.cmd plus the Check: command of every task of the wave. Returns the failures."""
+    """AI_CONTEXT/test.cmd (one command per non-empty line, stop at the first failure)
+    plus the Check: command of every task of the wave. Returns the failures."""
     jobs = []
     tc = CTX / "test.cmd"
-    if tc.exists() and tc.read_text(encoding="utf-8").strip():
-        jobs.append(("tests", tc.read_text(encoding="utf-8").strip(), None))
+    if tc.exists():
+        for line in tc.read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if line and not line.startswith("#"):
+                jobs.append(("tests", line, None))
     jobs += [(f"check {t}", v["check"], t) for t, v in tasks.items() if v["check"]]
     if not jobs:
         print("No AI_CONTEXT/test.cmd and no Check: lines: nothing to run.")
     failures = []
-    results = {}  # normalized command -> (rc, output): an identical command runs once per `done`
+    results = {}  # normalized command -> (rc, output): an identical command runs once per pass
     norm = lambda c: " ".join(c.split())
+    stop_tests = False
     for label, cmd, t in jobs:
+        if t is None and stop_tests:
+            print(f"Not running {label}: stopped after an earlier test failure: {cmd}")
+            continue
         key = norm(cmd)
         if key in results:
             rc, out = results[key]
@@ -600,14 +898,13 @@ def run_checks(tasks):
             results[key] = (rc, out)
             if rc == 0:
                 print("  passed")
-                # a chain `a && b` that passed also proves each of its parts
-                for part in re.split(r"\s*&&\s*", cmd):
-                    results.setdefault(norm(part), (0, ""))
             else:
                 print("  FAILED (exit %d):" % rc)
                 print("    " + "\n    ".join(out.splitlines()[-15:]))
         if rc != 0:
             failures.append({"label": label, "cmd": cmd, "rc": rc, "output": out, "task": t})
+            if t is None:
+                stop_tests = True  # remaining test.cmd lines are not run
     return failures
 
 
@@ -624,37 +921,48 @@ def cmd_integrate():
     else:
         sys.exit("merged.patch is missing; run python tools/ai.py next first")
 
+    problems = validate_patch_file(patch, allowed_for_patch(patch, tasks), rel(patch))
+    if problems:
+        print(f"Refusing to integrate; problems with {rel(patch)}:")
+        for p in problems:
+            print("  - " + p)
+        sys.exit("nothing was changed")
+
     if already_applied(patch):
+        record_applied(sorted(tasks), wave_patch_names(tasks))
         sys.exit(f"{rel(patch)} is already applied; run python tools/ai.py done")
+
     check = subprocess.run(
         ["git", "apply", "--check", "--recount", str(patch)],
         cwd=ROOT, capture_output=True, text=True
     )
     if check.returncode:
-        sys.exit("Integration pre-check failed; nothing was changed.\\n" + (check.stderr or check.stdout).strip())
+        sys.exit("Integration pre-check failed; nothing was changed.\n" + (check.stderr or check.stdout).strip())
 
     applied = subprocess.run(
         ["git", "apply", "--recount", str(patch)],
         cwd=ROOT, capture_output=True, text=True
     )
     if applied.returncode:
-        sys.exit("git apply failed; Git did not complete the patch application.\\n" +
+        sys.exit("git apply failed; Git did not complete the patch application.\n" +
                  (applied.stderr or applied.stdout).strip())
 
+    record_applied(sorted(tasks), wave_patch_names(tasks))
     print(f"Applied {rel(patch)}. Running wave checks...")
     failures = run_checks(tasks)
     if not failures:
+        record_checks_passed()
         print("All checks passed.")
-        print("Finish and archive with: python tools/ai.py done --skip-tests")
+        print("Finish and archive with: python tools/ai.py done")
         return
 
     # Preserve diagnostic output before attempting rollback.
     report = []
     for failure in failures:
-        report.append(f"## {failure['label']} — exit {failure['rc']}\\n")
-        report.append(f"$ {failure['cmd']}\\n")
-        report.append(failure["output"] + "\\n")
-    report_text = "\\n".join(report)
+        report.append(f"## {failure['label']} — exit {failure['rc']}\n")
+        report.append(f"$ {failure['cmd']}\n")
+        report.append(failure["output"] + "\n")
+    report_text = "\n".join(report)
     (CTX / "INTEGRATION_FAILURE.txt").write_text(report_text, encoding="utf-8")
 
     reverse_check = subprocess.run(
@@ -679,11 +987,10 @@ def cmd_integrate():
         print(f"Diagnostics: {rel(CTX / 'INTEGRATION_FAILURE.txt')}")
         sys.exit(2)
 
+    clear_state()  # the wave is not applied anymore; drop the recorded verification
     print("Checks failed. The integration patch has been automatically rolled back.")
     print(f"Diagnostics saved to: {rel(CTX / 'INTEGRATION_FAILURE.txt')}")
-    print("Send INTEGRATION_FAILURE.txt and the failed merged.patch to the Integrator chat.")
-    print("Ask it to fix the integration; then save the replacement as AI_CONTEXT/patches/merged.patch.")
-    print("The original task patches and task plan were preserved.")
+    pack_fix(failures, replace=True)
     sys.exit(1)
 
 
@@ -693,19 +1000,30 @@ def cmd_done(skip_tests=False, commit=False):
     tasks = parse_tasks()
     if not verify_wave_applied(tasks):
         sys.exit(1)
-    if not skip_tests:
+    hashes = patch_hashes()
+    st = load_state()
+    checks_ok = bool(hashes) and st.get("tasks") == sorted(tasks) and (st.get("checks") or {}) == hashes
+    if checks_ok:
+        print("Checks already passed for exactly these patch hashes (recorded by integrate); skipping them.")
+    else:
+        if skip_tests:
+            print("No integrate pass recorded for the current patch hashes; running the checks anyway.")
         failures = run_checks(tasks)
         if failures:
             print("Cycle not archived.")
             pack_fix(failures)
-            print("(to skip the checks: python tools/ai.py done --skip-tests)")
+            print("(done skips the checks only after a passing integrate of exactly these patches)")
             sys.exit(1)
 
-    merged_patch = PATCHES / "merged.patch"
-    if merged_patch.is_file() and already_applied(merged_patch):
-        patch_files = [merged_patch]
-    else:
-        patch_files = [PATCHES / f"{t}.patch" for t in tasks]
+    patch_files = [PATCHES / n for n in wave_patch_names(tasks)]
+    fp = PATCHES / "fix.patch"
+    if fp.exists():
+        problems = validate_patch_file(fp, allowed_for_patch(fp, tasks), "fix.patch")
+        if problems:
+            for p in problems:
+                print("  - " + p)
+            sys.exit("fix.patch is not acceptable; refusing to archive")
+        patch_files.append(fp)
     changed_paths = git_paths_from_patches(patch_files)
     if not changed_paths:
         sys.exit("No changed paths found in wave patches; refusing to archive.")
@@ -723,6 +1041,7 @@ def cmd_done(skip_tests=False, commit=False):
     with LOG.open("a", encoding="utf-8") as f:
         for i in cur:
             f.write(f"{i['id']} {i['title']}\n")
+    plan_finished = not rest
     if rest:
         out = []
         for wv in sorted({i["wave"] for i in rest}):
@@ -738,16 +1057,29 @@ def cmd_done(skip_tests=False, commit=False):
             BACKLOG.write_text(body + "\n", encoding="utf-8")
     COUNTER.write_text(str(max(counter(), ids[-1])), encoding="utf-8")
     cmd_index()
+    clear_state()  # the wave is archived; the recorded verification no longer applies
 
     if commit:
         msg = f"Wave {wave}: " + "; ".join(f"{i['id']} {i['title']}" for i in cur)
-        r = subprocess.run(["git", "add", "--", *changed_paths], cwd=ROOT, capture_output=True, text=True)
+        book = [LOG, CTX / "INDEX.md", COUNTER, TASKS, dest]
+        if plan_finished:
+            book.append(BACKLOG)
+        cand = []
+        for p in book:
+            rp = rel(p)
+            if rp not in cand:
+                cand.append(rp)
+        tracked = set(subprocess.run(["git", "ls-files", "--", *cand], cwd=ROOT,
+                                     capture_output=True, text=True).stdout.split())
+        staged = sorted(set(changed_paths)
+                        | {rp for rp in cand if (ROOT / rp).exists() or rp in tracked})
+        r = subprocess.run(["git", "add", "--", *staged], cwd=ROOT, capture_output=True, text=True)
         if r.returncode == 0:
             r = subprocess.run(["git", "commit", "-m", msg], cwd=ROOT, capture_output=True, text=True)
         if r.returncode != 0:
             print("git commit FAILED (wave archived; commit manually): " + (r.stderr or r.stdout).strip())
         else:
-            print("Committed only wave files: " + ", ".join(changed_paths))
+            print("Committed: " + ", ".join(staged))
     for pf in PATCHES.glob("*.patch"):
         pf.unlink()
     print(f"Wave archived to {rel(dest)}." + (f" {len({i['wave'] for i in rest})} planned wave(s) left." if rest else " Plan finished."))
@@ -772,6 +1104,24 @@ def cmd_replan():
     print(f"{len(items)} unfinished task(s) moved to BACKLOG.md. Run: python tools/ai.py next (it will plan again)")
 
 
+def cmd_audit():
+    """Pack the whole project for audit chats. The auditor changes no code."""
+    if TASKS.exists():
+        sys.exit("audit is allowed only when there is no active plan (finish the waves or run replan first)")
+    if not PROJECT.exists():
+        sys.exit("no AI_CONTEXT/PROJECT.md: run python tools/ai.py next (initialization) before an audit")
+    if not BACKLOG.exists():
+        BACKLOG.write_text("", encoding="utf-8")  # the auditor compares BACKLOG.md with PROJECT.md
+    cmd_index()
+    chunks = chunk_project_files()
+    print(f"Audit, {len(chunks)} archive(s) (the auditor changes no code and sends no patch):")
+    for i, ch in enumerate(chunks, 1):
+        meta = f"Part {i} of {len(chunks)}\nOutput: findings report only (see PROMPT.md); NO patch.\n"
+        make_zip(f"audit-{i}", "audit", ch, meta)
+    print("Upload each zip to a separate chat, message: Follow PROMPT.md.")
+    print("Each finding ends with a one-line BACKLOG entry; copy the entries you approve into AI_CONTEXT/BACKLOG.md yourself.")
+
+
 if __name__ == "__main__":
     a = sys.argv[1:]
     if not a:
@@ -790,5 +1140,7 @@ if __name__ == "__main__":
             print(f"  summary of {p} reads like a change note")
     elif a[0] == "check":
         do_check(Path(a[1]) if len(a) > 1 else PATCHES / "merged.patch")
+    elif a[0] == "audit":
+        cmd_audit()
     else:
         sys.exit(__doc__)

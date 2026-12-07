@@ -7,5 +7,5 @@ Do:
 2. Output ONE patch (file name in META.md) that creates:
    - `AI_CONTEXT/PROJECT.md`, at most ~60 lines, sections: Goals and priorities, Stack, Run/Test/Build, Conventions, Do not, Key decisions. No status and no file lists: INDEX.md and LOG.md carry those, and they would go stale here.
    - the summaries file named in META.md, one line per source file in this archive.
-   - `AI_CONTEXT/test.cmd`: one shell line that runs the project's tests (exit code non-zero on failure), only if the project has such a command.
+   - `AI_CONTEXT/test.cmd`: the project's test commands, only if the project has such a command. ONE command per line, run from the repo root in order, stopping at the first failure. No pipes, redirects, `&&`, `;` or `$` in commands: the tooling runs each line as a single plain command without a shell and rejects shell operators. Empty lines and lines starting with `#` are ignored.
 3. After the patch, at most 5 lines: what you assumed, what is still unknown.
