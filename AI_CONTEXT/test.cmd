@@ -1,1 +1,1 @@
-sh build.sh test && sh tools/linux_check.sh
+sh tools/check.sh

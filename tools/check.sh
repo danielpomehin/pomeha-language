@@ -1,0 +1,1 @@
+sh build.sh test && sh tools/linux_check.sh
