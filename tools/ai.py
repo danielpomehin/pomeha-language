@@ -2,8 +2,9 @@
 """Run from anywhere: python tools/ai.py <command>
 
   next             decide the next step and prepare archive(s) for the AI (use this)
-  done [--commit]  after the wave's patch is applied: run AI_CONTEXT/test.cmd and the tasks' Check: lines,
-                   then archive the wave (--commit also makes a git commit)
+  done [--no-commit]  after the wave's patch is applied: run AI_CONTEXT/test.cmd and the tasks' Check: lines
+                   (an identical command runs only once), archive the wave and make a git commit
+                   (--no-commit: archive only)
   replan           drop the unfinished waves back into the backlog and plan again
   index            rebuild AI_CONTEXT/INDEX.md
   check [patch]    git apply --check for a patch
@@ -22,8 +23,9 @@ SKIP = {".git", "node_modules", "__pycache__", ".venv", "venv", "dist", "build",
 SKIP_FILES = {".gitignore"}
 MAX_BYTES = 200_000
 CHUNK_KB = 300
-BUDGET_KB = 100
-MAX_WAVES, MAX_PER_WAVE, MAX_TASKS = 3, 5, 10
+BUDGET_KB = 40
+MAX_FILES = 3  # files a task may change
+MAX_WAVES, MAX_PER_WAVE, MAX_TASKS = 3, 5, 12
 rel = lambda p: Path(p).relative_to(ROOT).as_posix()
 
 
@@ -158,7 +160,7 @@ def make_zip(name, role, files=(), meta="", extra=None, patches=False, patch_lis
     OUT.mkdir(exist_ok=True)
     zp = OUT / f"{name}.zip"
     with zipfile.ZipFile(zp, "w", zipfile.ZIP_DEFLATED) as z:
-        for f in ("README.md", "PROJECT.md", "INDEX.md", "BACKLOG.md"):
+        for f in ("README.md", "PROJECT.md", "INDEX.md", "BACKLOG.md", "test.cmd"):
             if f == "INDEX.md" and index_text is not None:
                 z.writestr("AI_CONTEXT/INDEX.md", index_text)
             elif (CTX / f).exists():
@@ -239,7 +241,7 @@ def pack_summarize(missing):
 
 
 def pack_plan():
-    meta = (f"Next task id: T{counter() + 1}\nTask budget: {BUDGET_KB} KB of Files plus Read per task (sizes are in INDEX.md)\n"
+    meta = (f"Next task id: T{counter() + 1}\nTask budget: {BUDGET_KB} KB of Files plus Read per task (sizes are in INDEX.md); at most {MAX_FILES} Files per task\n"
             f"Planning horizon: at most {MAX_WAVES} waves, {MAX_PER_WAVE} tasks per wave, {MAX_TASKS} tasks in total\n")
     print("Planning:")
     make_zip("plan", "plan", (), meta)
@@ -329,6 +331,10 @@ def validate_plan():
                 errors.append(f"{i['id']} has no Files")
             if not re.search(r"(?m)^Do:", i["text"]):
                 errors.append(f"{i['id']} has no Do")
+            if len(i["files"]) > MAX_FILES:
+                warns.append(f"{i['id']} changes {len(i['files'])} files (limit {MAX_FILES}): split it into smaller tasks")
+            if len(i["text"].splitlines()) > 12:
+                warns.append(f"{i['id']} is long ({len(i['text'].splitlines())} lines): split it into smaller tasks")
             for f in i["files"] + i["read"]:
                 if f.startswith("AI_CONTEXT/"):
                     errors.append(f"{i['id']} lists {f}: AI_CONTEXT files are not task files")
@@ -495,16 +501,28 @@ def run_checks(tasks):
     if not jobs:
         print("No AI_CONTEXT/test.cmd and no Check: lines: nothing to run.")
     failures = []
+    results = {}  # normalized command -> (rc, output): an identical command runs once per `done`
+    norm = lambda c: " ".join(c.split())
     for label, cmd, t in jobs:
-        print(f"Running {label}: {cmd}")
-        r = subprocess.run(cmd, shell=True, cwd=ROOT, capture_output=True, text=True)
-        if r.returncode == 0:
-            print("  passed")
-            continue
-        out = (r.stdout + r.stderr).strip()
-        print("  FAILED (exit %d):" % r.returncode)
-        print("    " + "\n    ".join(out.splitlines()[-15:]))
-        failures.append({"label": label, "cmd": cmd, "rc": r.returncode, "output": out, "task": t})
+        key = norm(cmd)
+        if key in results:
+            rc, out = results[key]
+            print(f"Skipping {label}: same command already ran ({'passed' if rc == 0 else 'FAILED'}): {cmd}")
+        else:
+            print(f"Running {label}: {cmd}")
+            r = subprocess.run(cmd, shell=True, cwd=ROOT, capture_output=True, text=True)
+            rc, out = r.returncode, (r.stdout + r.stderr).strip()
+            results[key] = (rc, out)
+            if rc == 0:
+                print("  passed")
+                # a chain `a && b` that passed also proves each of its parts
+                for part in re.split(r"\s*&&\s*", cmd):
+                    results.setdefault(norm(part), (0, ""))
+            else:
+                print("  FAILED (exit %d):" % rc)
+                print("    " + "\n    ".join(out.splitlines()[-15:]))
+        if rc != 0:
+            failures.append({"label": label, "cmd": cmd, "rc": rc, "output": out, "task": t})
     return failures
 
 
@@ -549,9 +567,10 @@ def cmd_done(skip_tests=False, commit=False):
     print(f"Wave archived to {rel(dest)}." + (f" {len({i['wave'] for i in rest})} planned wave(s) left." if rest else " Plan finished."))
     if commit:
         msg = f"Wave {w}: " + "; ".join(f"{i['id']} {i['title']}" for i in cur)
-        r = subprocess.run("git add -A && git commit -q -m " + subprocess.list2cmdline([msg]), shell=True, cwd=ROOT,
-                           capture_output=True, text=True)
-        print("Committed: " + msg if r.returncode == 0 else "git commit failed: " + (r.stderr or r.stdout).strip())
+        r = subprocess.run(["git", "add", "-A"], cwd=ROOT, capture_output=True, text=True)
+        if r.returncode == 0:
+            r = subprocess.run(["git", "commit", "-q", "-m", msg], cwd=ROOT, capture_output=True, text=True)
+        print("Committed: " + msg if r.returncode == 0 else "git commit FAILED (commit by hand): " + (r.stderr or r.stdout).strip())
     print("Run: python tools/ai.py next")
 
 
@@ -580,7 +599,7 @@ if __name__ == "__main__":
     if a[0] == "next":
         cmd_next()
     elif a[0] == "done":
-        cmd_done("--skip-tests" in a, "--commit" in a)
+        cmd_done("--skip-tests" in a, "--no-commit" not in a)
     elif a[0] == "replan":
         cmd_replan()
     elif a[0] == "index":

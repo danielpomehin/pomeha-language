@@ -5,7 +5,7 @@ README.md | 121L 6K | Project overview: priorities, language summary with exampl
 USAGE.md | 20L 2K | Human-side workflow: run tools/ai.py next, upload the zips, save AI output to the printed paths, apply the patch, run done (runs test.cmd).
 build.sh | 40L 1K | POSIX sh: builds src/*.c into build/pomeha; test mode builds each tests/test_*.c with src/*.c except main.c, runs them, exits nonzero on any failure.
 docs/architecture.md | 118L 8K | Compiler architecture (locked v0.1): pipeline stages, src/ module layout, error reporting, target abstraction, self-hosting note, deferred items.
-docs/ast.md | 390L 38K | AST and token design v0.3: union via DE_STRUCT is_union flag; TY_NAMED, EX_STRUCT_LIT, EX_FIELD reused; TK_UNION; sema layout facts.
+docs/ast.md | 394L 41K | AST node and token design v0.4: kinds, fixed C11 layouts, memory model; EX_SIZE_OF: sema validates operand, codegen folds size.
 docs/backend.md | 140L 16K | Backend (locked v0.1): direct x86_64 machine-code emission, pipeline, instruction encoding, register policy, ABI abstraction, UEFI PE32+ target (section 6), Linux ELF64 target (section 7), non-goals.
 docs/selfhosting.md | 218L 37K | Self-hosting design and porting plan: language needs of the compiler, additions A1-A4, porting order, section 8 review items D1-D8 with recorded outcomes (resolved 2026-12-06).
 docs/syntax.md | 708L 51K | Language spec pomeha v0.4: lexical syntax, types with struct (4.6) and union (4.7), bindings, expressions, size_of (8.8), section 13 record.
@@ -16,8 +16,8 @@ src/elf.c | 167L 7K | ELF64 SysV image writer for the Linux target: descriptor v
 src/lexer.c | 309L 10K | Stage 1 lexer: 23 reserved words including union per syntax.md v0.3 §3, exact match before identifier classification, sticky first-error stop.
 src/lexer.h | 95L 4K | Stage 1 interface: TK_UNION in the fixed keyword order; TokenKind numbers 56; static assert TK_EOF == 55.
 src/main.c | 458L 15K | Compiler driver: build mode with --target uefi or linux, runs the pipeline stages, writes the PE32+ or ELF64 image; usage and unknown-target errors.
-src/parser.c | 1643L 47K | struct declarations, named types, brace literals, field suffixes in postfix and lvalue; count_decls and program dispatch struct.
-src/parser.h | 223L 11K | TY_NAMED, EX_FIELD, EX_STRUCT_LIT, FieldInit (16 bytes), Field, DE_STRUCT member; asserts updated.
+src/parser.c | 1706L 49K | Recursive-descent v0.4 parser over the token array: expression ladder, size_of(T) primary, lvalue rule, const-initializer subset, sticky first error.
+src/parser.h | 225L 11K | Stage-2 interface: Arena, token/AST arenas, Type/Expr/Stmt/Decl node layouts with EX_SIZE_OF, pinned sizes, parser entry points.
 src/pe.c | 264L 11K | UEFI descriptor values and PE32+ writer: layout, one fixup patch pass, .reloc when ABS64 exists, image serialization.
 src/sema.c | 2597L 83K | struct and union resolution, layout facts, member access, one-entry literals, storage-only rejections; CTX_PTR exempts pointer targets.
 src/sema.h | 264L 15K | Sema interface: struct and union layout-fact rows with member facts, union check entry points, full union rule set (ast.md §7.1).
@@ -35,7 +35,7 @@ tests/test_parser.c | 1366L 54K | struct declaration, literal and field-access c
 tests/test_parser_union.c | 639L 22K | Parser unit tests for unions: member type shapes, literals, field access, exact parser error spans and messages.
 tests/test_sema.c | 1381L 62K | test_structs and test_unions: accept paths plus exact spans and messages for every §4.6 and §4.7 rejection.
 tests/uefi_main.pomeha | 18L 1K | Minimal UEFI integration sample: main stores u64 42 (40 + 2, computed at run time) at 0x1000000; address and expected bytes in comments.
-tools/ai.py | 593L 26K | Helper CLI: next prepares AI archives for the current step (auto-merges patches of different files), done runs AI_CONTEXT/test.cmd and archives the cycle, index, check.
+tools/ai.py | 612L 27K | Helper CLI: next prepares AI archives for the current step (auto-merges patches of different files), done runs AI_CONTEXT/test.cmd and archives the cycle, index, check.
 tools/corpus_check.sh | 62L 2K | Corpus check script: builds the compiler, compiles a2_*.pomeha for uefi and linux, runs Linux executables against expected exit comments.
 tools/linux_check.sh | 45L 2K | Linux integration check: builds the compiler, compiles tests/linux_main.pomeha with --target linux, makes it executable, runs it natively, requires exit code 42.
 tools/uefi_check.sh | 85L 3K | UEFI integration check: builds the image, boots QEMU+OVMF per docs/testing.md, polls the result address with pmemsave, compares bytes, nonzero exit on mismatch.
