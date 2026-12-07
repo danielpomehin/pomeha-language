@@ -11,14 +11,7 @@ Add deep-nesting tests (deeply nested parens, literals and blocks) for parser an
 Update the header comments of tests/test_parser.c and tests/test_sema.c from 'syntax.md v0.1' to v0.4 to match their contents and INDEX.md.
 Unit tests in tests/test_codegen.c for the fold fit diagnostic and the composite-field alignment rule once T51/T55 land.
 Harden the test harnesses: bounds-check the static node pools in test_codegen.c and test_elf.c and make soff/pos_of fail an assertion instead of returning offset 0 or dereferencing a NULL strstr result.
-Make tools/test_ai.py setUp assemble a pristine AI_CONTEXT (prompts only) instead of copying the live AI_CONTEXT directory.
-In cmd_next, prefer AI_CONTEXT/patches/merged.patch over the single task patch when merged.patch exists, matching cmd_integrate's choice.
-Merge the plan's Backlog section with the existing AI_CONTEXT/BACKLOG.md content instead of overwriting it in cmd_done and cmd_replan.
-Warn in cmd_index and pack output when files exceed MAX_BYTES and are excluded from archives.
-Align CHANGE_NOTE in tools/ai.py with AI_CONTEXT/README.md's forbidden-word list, add the 20-word check, and run lint_summaries in cmd_next.
-Add tools/test_ai.py cases for replan, the check command, the integrator-merge flow, and multi-part audit chunking.
-PROJECT.md: record the sanctioned host-driver exception for main.c (file IO and formatting until source.c/diag.c land) or restate the zero-C-library rule to match the code.
-Remove the v1.0.0 GitHub-release backlog item or record it in PROJECT.md goals as an explicit user milestone.
+PROJECT.md: record the sanctioned host-driver exception for main.c (file IO and formatting until source.c/diag.c land) and record the v1.0.0 release milestone in goals as an explicit user milestone.
 Add a post-self-hosting design task for UEFI-side runtime facilities (console output, memory services via the system table) so the first target has a path to the PROJECT.md end goal.
 A4 syscall: syntax v0.5 spec in docs/syntax.md, then C implementation, unit tests, corpus; Linux-only lowering per selfhosting.md section 2.
 Port runtime.pomeha (step 1) with its harness: syscalls, mmap arenas, file read/write, argv parse.
