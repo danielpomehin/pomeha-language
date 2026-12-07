@@ -1,8 +1,10 @@
 /* sema.c — pomeha stage 3: semantic checks over the T9 AST. The rule set
    is docs/syntax.md v0.2 §2–§11 plus the struct rules of §4.6 (addition A1,
    task T21: layout facts, storage-only composites, full explicit
-   initializers, field access); the AST layouts and the memory model are
-   docs/ast.md. Checks only, never rewrites: everything the walk computes
+   initializers, field access) and the union rules of §4.7 (addition A2,
+   task T33: the exact union rule set pinned in sema.h); the AST layouts
+   and the memory model are docs/ast.md. Checks only, never rewrites:
+   everything the walk computes
    lives in Sema's own structures, never as AST fields.
 
    Reporting: the same sticky first-error model as the lexer and parser
@@ -256,8 +258,9 @@ static u8 prim_width(const Type *t)   /* bytes */
 static int slice_eq(const u8 *src, Slice a, Slice b);
 static SemaStruct *struct_lookup(Sema *sm, Slice name);
 
-/* Is t a struct type? Returns its layout row, or NULL for every other
-   type (syntax.md §4.6). */
+/* Is t a struct or union type? Returns its layout row, or NULL for every
+   other type (syntax.md §4.6, §4.7); the row's is_union flag selects the
+   layout rule. */
 static const SemaStruct *as_struct(Sema *sm, const Type *t)
 {
     if (t == NULL || t->kind != TY_NAMED)
@@ -268,8 +271,8 @@ static const SemaStruct *as_struct(Sema *sm, const Type *t)
 /* Structural equality (syntax.md: "the same type", "the same pointee
    type"). Array lengths compare exactly; int_of types are rejected
    before any comparison, so both sides are well-formed here. Named
-   (struct) types are identical exactly when they resolve to the same
-   struct row — the flat namespace makes the name the identity. */
+   (struct or union) types are identical exactly when they resolve to the
+   same row — the flat namespace makes the name the identity. */
 static int type_eq(Sema *sm, const Type *a, const Type *b)
 {
     if (a == b)
@@ -1219,9 +1222,11 @@ static int loc_declare(Sema *sm, Slice name, const Type *ty, u8 mut, Span sp)
 
 /* ---------------- struct resolution and layout (syntax.md §4.6) ---------------- */
 
-/* The struct row of a name, or NULL when the name is no struct type. Rows
-   are created on first use out of pass 1's top-level table; their number
-   is bounded by the stbl capacity allocated in sema_run. */
+/* The layout row of a name, or NULL when the name is no struct or union
+   type. Rows are created on first use out of pass 1's top-level table;
+   their number is bounded by the stbl capacity allocated in sema_run.
+   The row's is_union flag selects the layout rule (§4.6 struct, §4.7
+   union); members/nmembers stay NULL/0 until the row is computed. */
 static SemaStruct *struct_lookup(Sema *sm, Slice name)
 {
     u32 i;
@@ -1237,6 +1242,9 @@ static SemaStruct *struct_lookup(Sema *sm, Slice name)
             st->size = 0;
             st->align = 1;
             st->state = 0;
+            st->is_union = st->decl->is_union;
+            st->nmembers = 0;
+            st->members = NULL;
             return st;
         }
     }
@@ -1394,16 +1402,208 @@ static int struct_lit_names(Sema *sm, const SemaStruct *st, const Expr *lit)
     return 1;
 }
 
+/* ---------------- union resolution and layout (syntax.md §4.7) ---------------- */
+
+/* Is t a union type? 1 when t names a union declaration: the row's
+   is_union flag selects the layout rule (sema.h SemaStruct). */
+static int is_union_type(Sema *sm, const Type *t)
+{
+    const SemaStruct *st = as_struct(sm, t);
+    return st != NULL && st->is_union;
+}
+
+/* Forward: the union literal check types its entry value like any
+   initializer position. */
+static const Type *type_expr(Sema *sm, const Expr *e, const Type *want);
+
+/* The front of the union literal reading, shared by the local and the
+   global initializer paths (sema.h sema_check_union_lit): the position
+   whitelist, the one-entry count with the struct reading's count message,
+   and the member lookup. Returns the member fact row, or NULL after
+   recording the first error. */
+static const SemaMember *union_lit_member(Sema *sm, const SemaStruct *row,
+                                          const Expr *lit)
+{
+    const FieldInit *fi;
+    u32 i;
+    if (sm->err)
+        return NULL;
+    if (sm->lit_pos == 0) {
+        fail_static(sm, lit->span,
+                    "union literal outside a union-typed initializer");
+        return NULL;
+    }
+    if (lit->u.slit.ninits != 1) {
+        fail_2u(sm, lit->span, "struct literal has ", lit->u.slit.ninits,
+                " fields, expected ", 1);
+        return NULL;
+    }
+    fi = &lit->u.slit.inits[0];
+    for (i = 0; i < row->nmembers; i++)
+        if (slice_eq(sm->src, row->members[i].name, fi->name))
+            return &row->members[i];
+    fail_named(sm, lit->span, "unknown member '", fi->name, "'");
+    return NULL;
+}
+
+/* Compute the layout-facts row of one union (sema.h: the exact checks and
+   messages): member facts in declaration order, one arena bump, then size
+   and align — every member at offset 0, alignment = max member alignment,
+   size = the largest member rounded up to it — with the declaration
+   checks: duplicate member names, member type resolution, and the shared
+   recursion check. Member names carry no span, so every rejection reports
+   the declaration's span (row->decl->span). Member facts recorded before a
+   later check here rejects stand; state leaves 1 only when every check
+   passed. Returns 0 on success, 1 when the first error was recorded
+   here. sp is the span of the construct the check runs for, threaded
+   like struct_layout's: the shared recursion check reports the
+   re-entered declaration at the span of the computation that walked
+   into it. */
+static int union_layout(Sema *sm, SemaStruct *st, Span sp)
+{
+    const Decl *d = st->decl;
+    u32 maxs = 0;
+    u32 align = 1;
+    u32 i, j;
+
+    if (sm->err)
+        return 1;
+    if (st->state == 2)
+        return 0;
+    if (st->state == 1) {
+        fail_named(sm, sp, "recursive struct '", st->name, "'");
+        return 1;
+    }
+    st->state = 1;
+    st->members = NULL;
+    st->nmembers = 0;
+    if (d->u.strct.nfields > 0) {
+        st->members = arena_alloc(&sm->arena,
+                                  (u64)d->u.strct.nfields * sizeof(SemaMember));
+        if (st->members == NULL) {
+            fail_static(sm, sp, "program too large");
+            return 1;
+        }
+    }
+    for (i = 0; i < d->u.strct.nfields; i++) {
+        const Field *f = &d->u.strct.fields[i];
+        u32 fs, fa;
+        for (j = 0; j < i; j++) {
+            if (slice_eq(sm->src, f->name, d->u.strct.fields[j].name)) {
+                fail_named(sm, sp, "duplicate member '", f->name, "'");
+                return 1;
+            }
+        }
+        if (!check_type(sm, f->ty, sp, CTX_LET))
+            return 1;
+        type_size_align(sm, f->ty, &fs, &fa);
+        if (fs == 0 || fa == 0) {
+            fail_static(sm, sp, "struct type too large");
+            return 1;
+        }
+        st->members[i].name = f->name;
+        st->members[i].ty = f->ty;
+        st->members[i].size = fs;
+        st->members[i].align = fa;
+        st->nmembers = i + 1;
+        if (fa > align)
+            align = fa;
+        if (fs > maxs)
+            maxs = fs;
+    }
+    {
+        u32 size = maxs;
+        if (size % align != 0) {
+            u32 gap = align - (size % align);
+            if (size > 0xFFFFFFFFu - gap) {
+                fail_static(sm, sp, "struct type too large");
+                return 1;
+            }
+            size += gap;
+        }
+        st->size = size;
+    }
+    st->align = align;
+    st->state = 2;
+    return 0;
+}
+
+/* The pinned entry (sema.h): the declaration's own span, like every
+   caller that is not in the middle of a type check. */
+int sema_check_union_decl(Sema *sm, const SemaStruct *row)
+{
+    return union_layout(sm, (SemaStruct *)row, row->decl->span);
+}
+
+/* Resolve one member access on a union-typed base (sema.h: the exact
+   rules). The base expression is already typed; the node's span is its
+   base's span (docs/ast.md §5). Accepts exactly when the selector names a
+   member of the row; the expression's type is then the member's type at
+   offset 0, and &c.m is *T at the union's address. Member assignment
+   follows the assignment rules in walk_stmt (mut binding or through a
+   pointer, value type exactly the member's type); whole-union assignment,
+   argument passing and return stay with the storage rejections. Returns a
+   pointer to the member's fact row, NULL when the first error was
+   recorded here. */
+const SemaMember *sema_check_union_member(Sema *sm, const Expr *fld,
+                                          const SemaStruct *row)
+{
+    u32 i;
+    if (sm->err)
+        return NULL;
+    if (sema_check_union_decl(sm, row))
+        return NULL;   /* first use: compute the row; no-op when done */
+    for (i = 0; i < row->nmembers; i++)
+        if (slice_eq(sm->src, row->members[i].name, fld->u.fld.name))
+            return &row->members[i];
+    fail_named(sm, fld->span, "unknown member '", fld->u.fld.name, "'");
+    return NULL;
+}
+
+/* Check one union literal at a position whose expected type resolves to a
+   union row (sema.h: the exact rules). Accepts exactly one entry whose
+   name is a member of the row and whose value's type is exactly the
+   member's type — integer literal fit per the typed-position rules,
+   identity by name for TY_NAMED, no implicit conversions. The global
+   initializer path keeps the const subset in check_global_init. Returns 0
+   on success, 1 when the first error was recorded here. */
+int sema_check_union_lit(Sema *sm, const Expr *lit, const SemaStruct *row)
+{
+    const SemaMember *m;
+    const Type *vt;
+    u8 saved_pos;
+    if (sm->err)
+        return 1;
+    if (sema_check_union_decl(sm, row))
+        return 1;   /* first use: compute the row; no-op when done */
+    m = union_lit_member(sm, row, lit);
+    if (m == NULL)
+        return 1;
+    saved_pos = sm->lit_pos;
+    if (is_union_type(sm, m->ty))
+        sm->lit_pos = 3;   /* entry value of a union-typed member */
+    vt = type_expr(sm, lit->u.slit.inits[0].val, m->ty);
+    sm->lit_pos = saved_pos;
+    if (vt == NULL)
+        return 1;
+    if (!type_eq(sm, vt, m->ty)) {
+        fail_expected(sm, lit->u.slit.inits[0].val->span, m->ty, vt);
+        return 1;
+    }
+    return 0;
+}
+
 /* ---------------- type tree checks (syntax.md §4.4) ---------------- */
 
 
 /* N >= 1 and a length that fits u64 are checker rules (docs/ast.md §4);
    each error reports the span of the construct containing the type
-   (docs/ast.md §4). Parameter and result types cannot be arrays or
-   structs themselves: composites are storage, not values, and cannot be
-   passed or returned (syntax.md §4.6, §10); pointers to them are fine.
-   Array elements inherit the value-ness of the array, so a struct element
-   of a value array computes its layout; under a pointer nothing does. */
+   (docs/ast.md §4). Parameter and result types cannot be arrays, structs
+   or unions themselves: composites are storage, not values, and cannot
+   be passed or returned (syntax.md §4.6, §4.7, §10); pointers to them
+   are fine. Array elements inherit the value-ness of the array, so a
+   struct or union element of a value array computes its layout; under a
+   pointer nothing does. */
 static int check_type(Sema *sm, const Type *t, Span sp, int ctx)
 {
     if (sm->err)
@@ -1433,6 +1633,8 @@ static int check_type(Sema *sm, const Type *t, Span sp, int ctx)
         }
         if (ctx == CTX_PTR)
             return 1;   /* existence only: no layout through a pointer */
+        if (st->is_union)
+            return !union_layout(sm, st, sp);
         return struct_layout(sm, st, sp);
     }
     case TY_ARRAY:
@@ -1533,6 +1735,10 @@ static const Type *type_expr(Sema *sm, const Expr *e, const Type *want)
             fail_static(sm, sp, "field access requires a struct");
             return NULL;
         }
+        if (st->is_union) {
+            const SemaMember *m = sema_check_union_member(sm, e, st);
+            return m != NULL ? m->ty : NULL;
+        }
         d = st->decl;
         for (i = 0; i < d->u.strct.nfields; i++)
             if (slice_eq(sm->src, d->u.strct.fields[i].name, e->u.fld.name))
@@ -1549,13 +1755,25 @@ static const Type *type_expr(Sema *sm, const Expr *e, const Type *want)
                         "struct literal is only allowed as an initializer");
             return NULL;
         }
+        if (st->is_union) {
+            /* the union reading of a { ... } literal (sema.h): one member
+               entry at a whitelisted position */
+            if (sema_check_union_lit(sm, e, st))
+                return NULL;
+            return want;
+        }
         d = st->decl;
         if (!struct_lit_names(sm, st, e))
             return NULL;
         for (i = 0; i < e->u.slit.ninits; i++) {
             const FieldInit *fi = &e->u.slit.inits[i];
             const Field *f = &d->u.strct.fields[i];
-            const Type *vt = type_expr(sm, fi->val, f->ty);
+            const Type *vt;
+            u8 saved_pos = sm->lit_pos;
+            if (is_union_type(sm, f->ty))
+                sm->lit_pos = 3;   /* entry value of a union-typed field */
+            vt = type_expr(sm, fi->val, f->ty);
+            sm->lit_pos = saved_pos;
             if (vt == NULL)
                 return NULL;
             if (!type_eq(sm, vt, f->ty)) {
@@ -1578,8 +1796,12 @@ static const Type *type_expr(Sema *sm, const Expr *e, const Type *want)
             return NULL;
         }
         for (i = 0; i < e->u.arr.nelems; i++) {
-            const Type *et = type_expr(sm, &e->u.arr.elems[i],
-                                       want->u.arr.elem);
+            const Type *et;
+            u8 saved_pos = sm->lit_pos;
+            if (is_union_type(sm, want->u.arr.elem))
+                sm->lit_pos = 2;   /* element of an array of union type */
+            et = type_expr(sm, &e->u.arr.elems[i], want->u.arr.elem);
+            sm->lit_pos = saved_pos;
             if (et == NULL)
                 return NULL;
             if (!type_eq(sm, et, want->u.arr.elem)) {
@@ -1845,9 +2067,9 @@ static void walk_stmt(Sema *sm, const Stmt *st)
         }
         if (!check_type(sm, st->u.let.ty, sp, CTX_LET))
             return;
-        /* composites are storage, not values (syntax.md §4.6, §10): an
-           array binding takes an array literal, a struct binding a full
-           struct literal — never a value read of another composite */
+        /* composites are storage, not values (syntax.md §4.6, §4.7, §10):
+           an array binding takes an array literal, a struct or union
+           binding a full literal — never a value read of another composite */
         if ((st->u.let.ty->kind == TY_ARRAY &&
              st->u.let.init->kind != EX_ARRAY_LIT) ||
             (as_struct(sm, st->u.let.ty) &&
@@ -1856,7 +2078,13 @@ static void walk_stmt(Sema *sm, const Stmt *st)
                         "composites are storage, not values");
             return;
         }
-        it = type_expr(sm, st->u.let.init, st->u.let.ty);
+        {
+            u8 saved_pos = sm->lit_pos;
+            if (is_union_type(sm, st->u.let.ty))
+                sm->lit_pos = 1;   /* initializer of a union-typed binding */
+            it = type_expr(sm, st->u.let.init, st->u.let.ty);
+            sm->lit_pos = saved_pos;
+        }
         if (it == NULL)
             return;
         if (!type_eq(sm, it, st->u.let.ty)) {
@@ -1873,6 +2101,7 @@ static void walk_stmt(Sema *sm, const Stmt *st)
         const Expr *target = st->u.assign.target;
         const Type *tt;
         const Type *vt;
+        const SemaStruct *ts;
         if (target->kind == EX_IDENT) {
             SemaLoc *l = loc_lookup(sm, target->u.name);
             SemaTop *t;
@@ -1959,7 +2188,14 @@ static void walk_stmt(Sema *sm, const Stmt *st)
                 fail_static(sm, target->span, "arrays cannot be assigned");
                 return;
             }
-            if (as_struct(sm, tt)) {
+            /* composites are storage, not values (syntax.md §4.6, §4.7):
+               a whole-composite target is rejected, except a member
+               access whose type is a union — that member assign is a
+               legal form (sema.h), and its value forms are checked
+               against the member's type below */
+            ts = as_struct(sm, tt);
+            if (ts != NULL &&
+                !(target->kind == EX_FIELD && ts->is_union)) {
                 fail_static(sm, target->span, "structs cannot be assigned");
                 return;
             }
@@ -1967,6 +2203,12 @@ static void walk_stmt(Sema *sm, const Stmt *st)
         vt = type_expr(sm, st->u.assign.value, tt);
         if (vt == NULL)
             return;
+        /* no whole-composite value is assignable (sema.h union rules) */
+        if (as_struct(sm, tt) != NULL && as_struct(sm, vt) != NULL) {
+            fail_static(sm, st->u.assign.value->span,
+                        "structs cannot be assigned");
+            return;
+        }
         if (!type_eq(sm, vt, tt)) {
             fail_expected(sm, st->u.assign.value->span, tt, vt);
             return;
@@ -2114,8 +2356,9 @@ static int term_block(const Block *b)
 /* Global initializer: the declared type and the constant initializer
    must agree exactly (syntax.md §5, §6.3): an array global takes
    exactly N constant elements of its element type, a scalar global
-   takes one constant that fits, and a pointer global's constant must
-   be a cast to that pointer type. */
+   takes one constant that fits, a pointer global's constant must
+   be a cast to that pointer type, and a struct or union global takes
+   a full literal whose leaf values are constants (docs/ast.md §8). */
 static void check_global_init(Sema *sm, const Type *ty, const Expr *init,
                               Span sp)
 {
@@ -2134,12 +2377,32 @@ static void check_global_init(Sema *sm, const Type *ty, const Expr *init,
             apply_const(sm, init, cv, ty);
             return;
         }
+        if (st->is_union) {
+            /* a union global takes the one-entry literal (sema.h); the
+               entry value is a constant initializer of the member's type */
+            const SemaMember *m = union_lit_member(sm, st, init);
+            u8 saved_pos;
+            if (m == NULL)
+                return;
+            saved_pos = sm->lit_pos;
+            if (is_union_type(sm, m->ty))
+                sm->lit_pos = 3;
+            check_global_init(sm, m->ty, init->u.slit.inits[0].val,
+                              init->u.slit.inits[0].val->span);
+            sm->lit_pos = saved_pos;
+            return;
+        }
         if (!struct_lit_names(sm, st, init))
             return;
-        for (k = 0; k < init->u.slit.ninits; k++)
+        for (k = 0; k < init->u.slit.ninits; k++) {
+            u8 saved_pos = sm->lit_pos;
+            if (is_union_type(sm, st->decl->u.strct.fields[k].ty))
+                sm->lit_pos = 3;
             check_global_init(sm, st->decl->u.strct.fields[k].ty,
                               init->u.slit.inits[k].val,
                               init->u.slit.inits[k].val->span);
+            sm->lit_pos = saved_pos;
+        }
         return;
     }
     if (ty->kind == TY_ARRAY) {
@@ -2155,9 +2418,14 @@ static void check_global_init(Sema *sm, const Type *ty, const Expr *init,
                     " elements, expected ", ty->u.arr.len);
             return;
         }
-        for (i = 0; i < init->u.arr.nelems; i++)
+        for (i = 0; i < init->u.arr.nelems; i++) {
+            u8 saved_pos = sm->lit_pos;
+            if (is_union_type(sm, ty->u.arr.elem))
+                sm->lit_pos = 2;
             check_global_init(sm, ty->u.arr.elem, &init->u.arr.elems[i],
                               init->u.arr.elems[i].span);
+            sm->lit_pos = saved_pos;
+        }
         return;
     }
     if (init->kind == EX_ARRAY_LIT) {
@@ -2181,13 +2449,21 @@ static void walk_decl(Sema *sm, const Decl *d)
         SemaStruct *st = struct_lookup(sm, d->u.strct.name);
         if (st == NULL)
             return;   /* unreachable: pass 1 registered every top name */
-        struct_layout(sm, st, sp);
+        if (st->is_union)
+            sema_check_union_decl(sm, st);
+        else
+            struct_layout(sm, st, sp);
         return;
     }
     if (d->kind == DE_LET) {
+        u8 saved_pos;
         if (!check_type(sm, d->u.let.ty, sp, CTX_LET))
             return;
+        saved_pos = sm->lit_pos;
+        if (is_union_type(sm, d->u.let.ty))
+            sm->lit_pos = 1;   /* initializer of a union-typed binding */
         check_global_init(sm, d->u.let.ty, d->u.let.init, sp);
+        sm->lit_pos = saved_pos;
         return;
     }
     /* fn: parameters first, then the result type, then the body */
@@ -2248,6 +2524,7 @@ void sema_init(Sema *sm, const u8 *src)
     sm->nloc_all = 0;
     sm->in_loop = 0;
     sm->fn_ret = NULL;
+    sm->lit_pos = 0;
 }
 
 int sema_run(Sema *sm, const Program *prog)
@@ -2269,8 +2546,8 @@ int sema_run(Sema *sm, const Program *prog)
             return 1;
         }
     }
-    /* struct rows: one per struct declaration, filled on first use
-       (docs/sema.h SemaStruct; layout per syntax.md §4.6) */
+    /* struct and union rows: one per struct or union declaration, filled
+       on first use (sema.h SemaStruct; layout per syntax.md §4.6, §4.7) */
     {
         u32 nst = 0;
         for (i = 0; i < prog->ndecls; i++)

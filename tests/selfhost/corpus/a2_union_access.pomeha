@@ -1,0 +1,160 @@
+// ============================================================
+// T37 corpus a2_union_access - union access chains
+// (docs/syntax.md 4.7).
+//
+// Covers: member access composed with field access and indexing
+// in both directions (n.u.m, u.s.f, c.m[i]), arrays of unions
+// with union-literal elements, a union as a struct field with
+// the tag stored beside it, member writes through pointer
+// chains, address-of a member inside a struct, nested literals
+// ({ p: { lo: ..., hi: ... } }), stores with run-time values.
+//
+// The program checks itself and returns the number of the first
+// failed check (1-based, numbered in the comments); the exit
+// code is 0 exactly when every check passed. v0.x has no output
+// facilities, the exit code is the only observable
+// (docs/testing.md, layer 3). The expected Linux exit code is
+// recorded for tools/corpus_check.sh on the next line.
+// expected exit: 0
+// ============================================================
+
+union Cell { whole: u64, byte: u8, halves: [2]u32 }
+
+// Pair: lo at 0, hi at 4; alignment 4; size 8.
+struct Pair { lo: u32, hi: u32 }
+// Split: p and whole overlap at offset 0; alignment 8; size 8.
+union Split { p: Pair, whole: u64 }
+// Node: the kind field beside the union is the program's own
+// tag (4.7); kind at 0, u at 8; alignment 8; size 16.
+struct Node { kind: u8, u: Cell }
+
+// Array of unions: each element is a union literal (4.7, 10).
+let CELLS: [2]Cell = [{ byte: 1 }, { halves: [3, 4] }];
+
+// Struct with a union field: the field value is a union literal.
+let NODE: Node = { kind: 1, u: { whole: 0x100000009 } };
+
+// Mutable global struct with a union field, tag 0.
+let mut CUR: Node = { kind: 0, u: { byte: 0 } };
+
+// The tag decides the meaningful member; it lives beside the
+// union, fully explicit (4.7).
+fn node_set(n: *Node, v: u64) {
+    if (*n).kind == 1 {
+        (*n).u.whole = v;
+    }
+    return;
+}
+
+fn node_get(n: *Node) -> u64 {
+    if (*n).kind == 1 {
+        return (*n).u.whole;
+    }
+    return 0;
+}
+
+fn split_lo(s: *Split) -> u32 {
+    return (*s).p.lo;
+}
+
+fn main() -> i32 {
+    // A run-time value for the stores below: rt = 1+2+3 = 6.
+    let mut i: u64 = 1;
+    let mut rt: u64 = 0;
+    while i <= 3 {
+        rt = rt + i;
+        i = i + 1;
+    }
+    if rt != 6 {
+        return 1;               // check 1: rt is 6
+    }
+
+    // Element access composes with member access (4.7, 10).
+    if CELLS[0].byte != 1 {
+        return 2;               // check 2: CELLS[0].byte is 1
+    }
+    if CELLS[0].whole != 1 {
+        return 3;               // check 3: CELLS[0].whole is 1
+    }
+    if CELLS[1].halves[0] != 3 {
+        return 4;               // check 4: CELLS[1].halves[0] is 3
+    }
+    if CELLS[1].whole != 0x400000003 {
+        return 5;               // check 5: CELLS[1].whole is 0x400000003
+    }
+
+    // Struct field of union type: chains through it compose
+    // (n.u.m, 4.7); the immutable global NODE reads as written.
+    if NODE.kind != 1 {
+        return 6;               // check 6: NODE.kind is 1
+    }
+    if NODE.u.whole != 0x100000009 {
+        return 7;               // check 7: NODE.u.whole is 0x100000009
+    }
+    if NODE.u.byte != 9 {
+        return 8;               // check 8: NODE.u.byte is 9
+    }
+    if NODE.u.halves[1] != 1 {
+        return 9;               // check 9: NODE.u.halves[1] is 1
+    }
+
+    // Tag discipline: with kind 0 the store must not happen and
+    // node_get reads 0.
+    if node_get(&CUR) != 0 {
+        return 10;              // check 10: node_get(&CUR) is 0
+    }
+    node_set(&CUR, rt);
+    if CUR.u.whole != 0 {
+        return 11;              // check 11: CUR.u.whole is 0
+    }
+
+    // With kind 1 the whole view is written and read back.
+    CUR.kind = 1;
+    node_set(&CUR, rt);
+    if node_get(&CUR) != rt {
+        return 12;              // check 12: node_get(&CUR) is rt (6)
+    }
+    if CUR.u.byte != 6 {
+        return 13;              // check 13: CUR.u.byte is 6
+    }
+
+    // Write through a deref chain into a member array element.
+    let pn: *Node = &CUR;
+    (*pn).u.halves[1] = 2;
+    if (*pn).u.whole != 0x200000006 {
+        return 14;              // check 14: (*pn).u.whole is 0x200000006
+    }
+
+    // &CUR.u.byte is *u8 and aliases the union storage (4.7).
+    let pb: *u8 = &CUR.u.byte;
+    *pb = 7;
+    if CUR.u.whole != 0x200000007 {
+        return 15;              // check 15: CUR.u.whole is 0x200000007
+    }
+
+    // Union member of struct type: u.s.f chains (4.7); the
+    // one-member literal carries a nested struct literal.
+    let mut s: Split = { p: { lo: rt as u32, hi: 1 } };
+    if s.whole != 0x100000006 {
+        return 16;              // check 16: s.whole is 0x100000006
+    }
+    if s.p.lo != 6 {
+        return 17;              // check 17: s.p.lo is 6
+    }
+    s.p.hi = 2;
+    if s.whole != 0x200000006 {
+        return 18;              // check 18: s.whole is 0x200000006
+    }
+    if split_lo(&s) != 6 {
+        return 19;              // check 19: split_lo(&s) is 6
+    }
+
+    // A member store with the run-time tag value through the
+    // pointer: CUR.kind is 1 here.
+    (*pn).u.byte = CUR.kind;
+    if CUR.u.whole != 0x200000001 {
+        return 20;              // check 20: CUR.u.whole is 0x200000001
+    }
+
+    return 0;
+}

@@ -1,0 +1,2 @@
+tests/test_sema.c | test_structs and test_unions: accept paths plus exact spans and messages for every §4.6 and §4.7 rejection.
+AI_CONTEXT/summaries/T34.txt | Task T34 summaries: path and new-state line for every file the T34 patch touches.

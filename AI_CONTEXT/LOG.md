@@ -28,3 +28,11 @@ T26 Union AST design in ast.md
 T27 size_of(T) spec, syntax v0.4
 T28 Union parser
 T29 Codegen tests for nested struct literals
+T30 Union parser unit tests
+T31 Union sema design in sema.h
+T32 Union codegen design in codegen.h
+T33 Union sema implementation
+T34 Union sema tests
+T35 Union codegen implementation
+T36 Union codegen tests
+T37 Union corpus programs and check script

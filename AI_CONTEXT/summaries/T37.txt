@@ -1,0 +1,3 @@
+tests/selfhost/corpus/a2_union_basic.pomeha | Union basics corpus program: literals, member reads and writes, pointer access, global unions; exit 0 when every check passes.
+tests/selfhost/corpus/a2_union_access.pomeha | Union access corpus program: union arrays, union struct fields, tag discipline, member address-of, chains; exit 0 on pass.
+tools/corpus_check.sh | Corpus check script: builds the compiler, compiles a2_*.pomeha for uefi and linux, runs Linux executables against expected exit comments.
