@@ -1,0 +1,1 @@
+tests/test_codegen.c | Codegen unit tests: min/rich/fold/narrow/struct/nest/arr, union literal, member-access and chain byte-pattern cases, folded size_of operand sizes on both targets.

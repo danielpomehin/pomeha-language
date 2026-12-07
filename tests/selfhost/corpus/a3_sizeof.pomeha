@@ -1,0 +1,120 @@
+// a3_sizeof.pomeha - A3 `size_of` facts (syntax.md v0.4 section 8.8; spec
+// task T27, corpus task T44). Fixes the compile-time byte sizes the checker
+// must compute for every type class of section 4:
+//   primitives (4.1):  bool 1, i8 1, u8 1, i16 2, u16 2, i32 4, u32 4,
+//                      i64 8, u64 8
+//   pointers (4.3):    *u8, **u8, *Point, *[4]u8 are all 8
+//   arrays (4.4):      [4]u8 4, [2][3]u8 6, [10]Point 80, [4]Pad 48,
+//                      [3]Cell 24
+//   structs (4.6):     Point 8, Pad 12 (a@0, b@4, c@8; alignment 4),
+//                      Inner 8, Outer 40 (tag@0, in@8, rows@16, next@32;
+//                      alignment 8)
+//   unions (4.7):      V 4 (largest member [3]u8 is 3, alignment 2),
+//                      Cell 8, Mixed 16 (largest member Pad is 12,
+//                      alignment 8: 12 rounds up to 16)
+// size_of(T) is the u64 compile-time constant of 8.8: it folds as a
+// constant leaf (8.6 L3), casts per 8.7, and is allowed in every
+// expression position of a function body, which the checks below cover.
+//
+// Checks (the first failing check number is the Linux exit code):
+//    1-9  size_of of the primitives above, in the listed order
+//   10-13 size_of of the pointers above, in the listed order
+//   14-18 size_of of the arrays above, in the listed order
+//   19-22 size_of of the structs above, in the listed order
+//   23-25 size_of of the unions above, in the listed order
+//   26    pass_through(size_of(u64)) == 8 (call argument position)
+//   27    size_of(Pad) + size_of(V) * 3 == 24 (constant folding, 8.6 L3)
+//   28    size_of(Outer) as u32 == 40 (cast, 8.7)
+//   29    arr[size_of(u32)] == 8 (array index position; the elements of
+//         arr are themselves size_of forms, the array-literal position)
+//   30    WITNESS == 321 (sum of the check 1-25 values)
+//
+// Expected observables (docs/testing.md pattern):
+//   layer 3, Linux target: exit code 0 (tools/corpus_check.sh); any other
+//   exit code is the number of the first check whose value differs from
+//   section 4 / 8.8.
+//   layer 2, UEFI target: the image is compiled (not run: QEMU+OVMF are
+//   test-only) and must be deterministic like every corpus image.
+// expected exit: 0
+
+struct Point { x: u32, y: u32 }
+struct Pad { a: u8, b: u32, c: u16 }
+struct Inner { v: u64 }
+struct Outer { tag: u8, in: Inner, rows: [2]Inner, next: *Outer }
+union V { a: [3]u8, b: u16 }
+union Cell { whole: u64, byte: u8, halves: [2]u32 }
+union Mixed { p: *Outer, s: Pad }
+let mut WITNESS: u64 = 0;
+fn pass_through(v: u64) -> u64 {
+    return v;
+}
+fn main() -> i32 {
+    let sz_bool: u64 = size_of(bool);
+    let sz_i8: u64 = size_of(i8);
+    let sz_u8: u64 = size_of(u8);
+    let sz_i16: u64 = size_of(i16);
+    let sz_u16: u64 = size_of(u16);
+    let sz_i32: u64 = size_of(i32);
+    let sz_u32: u64 = size_of(u32);
+    let sz_i64: u64 = size_of(i64);
+    let sz_u64: u64 = size_of(u64);
+    let sz_pu8: u64 = size_of(*u8);
+    let sz_ppu8: u64 = size_of(**u8);
+    let sz_ppoint: u64 = size_of(*Point);
+    let sz_parr: u64 = size_of(*[4]u8);
+    let sz_a4u8: u64 = size_of([4]u8);
+    let sz_a2a3u8: u64 = size_of([2][3]u8);
+    let sz_a10point: u64 = size_of([10]Point);
+    let sz_a4pad: u64 = size_of([4]Pad);
+    let sz_a3cell: u64 = size_of([3]Cell);
+    let sz_point: u64 = size_of(Point);
+    let sz_pad: u64 = size_of(Pad);
+    let sz_inner: u64 = size_of(Inner);
+    let sz_outer: u64 = size_of(Outer);
+    let sz_v: u64 = size_of(V);
+    let sz_cell: u64 = size_of(Cell);
+    let sz_mixed: u64 = size_of(Mixed);
+    let via_arg: u64 = pass_through(size_of(u64));
+    let fold: u64 = size_of(Pad) + size_of(V) * 3;
+    let sz_outer_u32: u32 = size_of(Outer) as u32;
+    let arr: [5]u64 = [size_of(bool), size_of(u8), size_of(i16),
+                       size_of(u32), size_of(u64)];
+    let idx_val: u64 = arr[size_of(u32)];
+    WITNESS = sz_bool + sz_i8 + sz_u8 + sz_i16 + sz_u16 + sz_i32 + sz_u32 +
+              sz_i64 + sz_u64 + sz_pu8 + sz_ppu8 + sz_ppoint + sz_parr +
+              sz_a4u8 + sz_a2a3u8 + sz_a10point + sz_a4pad + sz_a3cell +
+              sz_point + sz_pad + sz_inner + sz_outer + sz_v + sz_cell +
+              sz_mixed;
+    let mut bad: u64 = 0;
+    if (bad == 0) & (sz_bool != 1) { bad = 1; }
+    if (bad == 0) & (sz_i8 != 1) { bad = 2; }
+    if (bad == 0) & (sz_u8 != 1) { bad = 3; }
+    if (bad == 0) & (sz_i16 != 2) { bad = 4; }
+    if (bad == 0) & (sz_u16 != 2) { bad = 5; }
+    if (bad == 0) & (sz_i32 != 4) { bad = 6; }
+    if (bad == 0) & (sz_u32 != 4) { bad = 7; }
+    if (bad == 0) & (sz_i64 != 8) { bad = 8; }
+    if (bad == 0) & (sz_u64 != 8) { bad = 9; }
+    if (bad == 0) & (sz_pu8 != 8) { bad = 10; }
+    if (bad == 0) & (sz_ppu8 != 8) { bad = 11; }
+    if (bad == 0) & (sz_ppoint != 8) { bad = 12; }
+    if (bad == 0) & (sz_parr != 8) { bad = 13; }
+    if (bad == 0) & (sz_a4u8 != 4) { bad = 14; }
+    if (bad == 0) & (sz_a2a3u8 != 6) { bad = 15; }
+    if (bad == 0) & (sz_a10point != 80) { bad = 16; }
+    if (bad == 0) & (sz_a4pad != 48) { bad = 17; }
+    if (bad == 0) & (sz_a3cell != 24) { bad = 18; }
+    if (bad == 0) & (sz_point != 8) { bad = 19; }
+    if (bad == 0) & (sz_pad != 12) { bad = 20; }
+    if (bad == 0) & (sz_inner != 8) { bad = 21; }
+    if (bad == 0) & (sz_outer != 40) { bad = 22; }
+    if (bad == 0) & (sz_v != 4) { bad = 23; }
+    if (bad == 0) & (sz_cell != 8) { bad = 24; }
+    if (bad == 0) & (sz_mixed != 16) { bad = 25; }
+    if (bad == 0) & (via_arg != 8) { bad = 26; }
+    if (bad == 0) & (fold != 24) { bad = 27; }
+    if (bad == 0) & (sz_outer_u32 != 40) { bad = 28; }
+    if (bad == 0) & (idx_val != 8) { bad = 29; }
+    if (bad == 0) & (WITNESS != 321) { bad = 30; }
+    return bad as i32;
+}

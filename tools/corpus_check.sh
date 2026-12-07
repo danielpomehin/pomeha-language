@@ -1,10 +1,11 @@
 #!/bin/sh
-# corpus_check.sh — T37: verify the union corpus (a2_*.pomeha),
-# the layer-3 integration check of docs/testing.md applied to the
-# corpus directory, mirroring tools/linux_check.sh:
+# corpus_check.sh — T37 + T44: verify the union corpus (a2_*.pomeha) and
+# the size_of corpus (a3_*.pomeha), the layer-3 integration check of
+# docs/testing.md applied to the corpus directory, mirroring
+# tools/linux_check.sh:
 #   1. build the compiler (./build.sh),
-#   2. compile every tests/selfhost/corpus/a2_*.pomeha with
-#      --target uefi (image is produced, not run: QEMU+OVMF are
+#   2. compile every tests/selfhost/corpus/a2_*.pomeha and a3_*.pomeha
+#      with --target uefi (image is produced, not run: QEMU+OVMF are
 #      test-only and not needed here) and with --target linux,
 #   3. run each Linux executable natively on the host and compare
 #      the exit code with the expected value recorded in the
@@ -35,8 +36,8 @@ command -v cc >/dev/null 2>&1 || fail "cc not found"
 ./build.sh || fail "build.sh failed"
 mkdir -p "$OUT" || fail "cannot create $OUT"
 
-for src in "$CORPUS"/a2_*.pomeha; do
-    [ -f "$src" ] || fail "no a2_*.pomeha in $CORPUS"
+for src in "$CORPUS"/a2_*.pomeha "$CORPUS"/a3_*.pomeha; do
+    [ -f "$src" ] || fail "no a2_*/a3_*.pomeha in $CORPUS"
     name=$(basename "$src" .pomeha)
 
     expected=$(sed -n 's|^// expected exit: \([0-9][0-9]*\)$|\1|p' "$src" | head -n 1)

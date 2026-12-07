@@ -1,0 +1,1 @@
+tests/test_sema.c | test_structs, test_unions and test_size_of: accept paths plus exact spans and messages for every §4.6, §4.7 and §8.8 rejection.
