@@ -292,8 +292,8 @@ static void alu_rr(Codegen *g, int op, int dst, int src, u32 width)
     if (width == 1) e8(g, SEC_TEXT, (u8)(op * 8 + 0));
     else {
         op_prefix(g, SEC_TEXT, width);
-        e8(g, SEC_TEXT, (u8)(op * 8 + 1));
         rex(g, SEC_TEXT, rex_w(width), src, 0, dst);
+        e8(g, SEC_TEXT, (u8)(op * 8 + 1));
     }
     e8(g, SEC_TEXT, (u8)(0xC0 | ((src & 7) << 3) | (dst & 7)));
 }
@@ -361,23 +361,31 @@ static void mov_rm(Codegen *g, int dst, int base, s32 disp, u32 width, int ext)
     rex(g, SEC_TEXT, 1, dst, 0, base);
     if (ext == EXT_S && width == 4) {
         e8(g, SEC_TEXT, 0x63);              /* movsxd r64, r/m32: one-byte op */
-        if (disp == 0 && base == dst) {
-            e8(g, SEC_TEXT, (u8)(0xC0 | ((dst & 7) << 3) | (dst & 7)));
-            return;
-        }
-        mem_auto(g, SEC_TEXT, dst, base, disp);
-        return;
-    }
-    e8(g, SEC_TEXT, 0x0F);
-    if (ext == EXT_Z)
-        e8(g, SEC_TEXT, (u8)(width == 1 ? 0xB6 : (width == 2 ? 0xB7 : 0xB6)));
-    else
-        e8(g, SEC_TEXT, (u8)(width == 1 ? 0xBE : (width == 2 ? 0xBF : 0xB6)));
-    if (disp == 0 && base == dst) {
-        e8(g, SEC_TEXT, (u8)(0xC0 | ((dst & 7) << 3) | (dst & 7)));
-        return;
+    } else {
+        e8(g, SEC_TEXT, 0x0F);
+        if (ext == EXT_Z)
+            e8(g, SEC_TEXT, (u8)(width == 1 ? 0xB6 : (width == 2 ? 0xB7 : 0xB6)));
+        else
+            e8(g, SEC_TEXT, (u8)(width == 1 ? 0xBE : (width == 2 ? 0xBF : 0xB6)));
     }
     mem_auto(g, SEC_TEXT, dst, base, disp);
+}
+
+/* narrow a value already held in register r to the canonical 64-bit form
+   in place (register operand, never a memory access) */
+static void mov_rr_narrow(Codegen *g, int r, u32 width, int ext)
+{
+    rex(g, SEC_TEXT, 1, r, 0, r);
+    if (ext == EXT_S && width == 4) {
+        e8(g, SEC_TEXT, 0x63);              /* movsxd r64, r/m32: one-byte op */
+    } else {
+        e8(g, SEC_TEXT, 0x0F);
+        if (ext == EXT_Z)
+            e8(g, SEC_TEXT, (u8)(width == 1 ? 0xB6 : (width == 2 ? 0xB7 : 0xB6)));
+        else
+            e8(g, SEC_TEXT, (u8)(width == 1 ? 0xBE : (width == 2 ? 0xBF : 0xB6)));
+    }
+    e8(g, SEC_TEXT, (u8)(0xC0 | ((r & 7) << 3) | (r & 7)));
 }
 
 /* store register into [base+disp] at operand width */
@@ -420,8 +428,8 @@ static u32 lea_rip(Codegen *g, int dst, u32 label, u64 addend)
     u32 at;
     rex(g, SEC_TEXT, 1, dst, 0, 5);
     e8(g, SEC_TEXT, 0x8D);
-    at = g->sec[SEC_TEXT].used;
     e8(g, SEC_TEXT, (u8)(0x05 | ((dst & 7) << 3)));
+    at = g->sec[SEC_TEXT].used;           /* the disp32 operand itself */
     e32(g, SEC_TEXT, 0);
     add_fixup(g, SEC_TEXT, at, FX_REL32_RIP, label, addend);
     return at;
@@ -436,13 +444,13 @@ static u32 rip_access(Codegen *g, int reg, u32 label, u32 width, int ext, int st
         if (width == 1) e8(g, SEC_TEXT, 0x88);
         else {
             op_prefix(g, SEC_TEXT, width);
-            e8(g, SEC_TEXT, 0x89);
             rex(g, SEC_TEXT, rex_w(width), reg, 0, 5);
+            e8(g, SEC_TEXT, 0x89);
         }
     } else if (ext == EXT_NONE) {
         op_prefix(g, SEC_TEXT, width);
-        e8(g, SEC_TEXT, 0x8B);
         rex(g, SEC_TEXT, rex_w(width), reg, 0, 5);
+        e8(g, SEC_TEXT, 0x8B);
     } else {
         rex(g, SEC_TEXT, 1, reg, 0, 5);
         if (ext == EXT_S && width == 4)
@@ -455,8 +463,8 @@ static u32 rip_access(Codegen *g, int reg, u32 label, u32 width, int ext, int st
                 e8(g, SEC_TEXT, (u8)(width == 1 ? 0xBE : (width == 2 ? 0xBF : 0xB6)));
         }
     }
-    at = g->sec[SEC_TEXT].used;
     e8(g, SEC_TEXT, (u8)(0x05 | ((reg & 7) << 3)));
+    at = g->sec[SEC_TEXT].used;               /* the disp32 operand itself */
     e32(g, SEC_TEXT, 0);
     add_fixup(g, SEC_TEXT, at, FX_REL32_RIP, label, 0);
     return at;
@@ -556,8 +564,8 @@ static void shift_cl(Codegen *g, int op, int rm, u32 width)
     if (width == 1) e8(g, SEC_TEXT, 0xD2);
     else {
         op_prefix(g, SEC_TEXT, width);
+        rex(g, SEC_TEXT, rex_w(width), 0, 0, rm);
         e8(g, SEC_TEXT, 0xD3);
-        rex(g, SEC_TEXT, rex_w(width), op, 0, rm);
     }
     e8(g, SEC_TEXT, (u8)(0xC0 | (op << 3) | (rm & 7)));
 }
@@ -568,8 +576,8 @@ static void unary_rm(Codegen *g, int op, int rm, u32 width)
     if (width == 1) e8(g, SEC_TEXT, 0xF6);
     else {
         op_prefix(g, SEC_TEXT, width);
+        rex(g, SEC_TEXT, rex_w(width), 0, 0, rm);
         e8(g, SEC_TEXT, 0xF7);
-        rex(g, SEC_TEXT, rex_w(width), op, 0, rm);
     }
     e8(g, SEC_TEXT, (u8)(0xC0 | (op << 3) | (rm & 7)));
 }
@@ -737,22 +745,25 @@ static const CGTyS *ty_of_ast(Codegen *g, const Type *t)
         if (cg.nfields + st->decl->u.strct.nfields > CG_MAX_FIELDS ||
             cg.nfields + st->decl->u.strct.nfields < cg.nfields)
             return fail(g, "field table exhausted"), NULL;
-        shell->t.fields = &cg.fields[cg.nfields];
+        /* reserve this view's field block up front: building a member's
+           type may recursively build another struct view into the same
+           table, and those rows must land past this block (a struct with
+           a struct-valued field would otherwise alias the inner view's
+           fields through the pointer captured here) */
+        CGField *blk = &cg.fields[cg.nfields];
+        shell->t.fields = blk;
         shell->t.nfields = st->decl->u.strct.nfields;
+        cg.nfields += st->decl->u.strct.nfields;
         for (i = 0; i < st->decl->u.strct.nfields; i++) {
             const Field *f = &st->decl->u.strct.fields[i];
             const CGTyS *fv = ty_of_ast(g, f->ty);
-            CGField *cf;
+            CGField *cf = &blk[i];
             u32 fa, fs;
             if (!fv) return NULL;
             fa = fv->t.align;
             fs = fv->t.width;
             if (fs == 0)
                 return fail(g, "recursive struct type"), NULL;
-            if (cg.nfields >= CG_MAX_FIELDS)
-                return fail(g, "field table exhausted"), NULL;
-            cf = &cg.fields[cg.nfields];
-            cg.nfields++;
             cf->name = f->name;
             off = align_to(off, fa);
             cf->off = off;
@@ -1228,7 +1239,10 @@ static int collect_tops(Codegen *g)
                     cg_nptys++;
                 }
             }
-            f->label = 1 + cg.nfns;
+            /* labels 1..NF+NG are reserved in declaration order (see
+               codegen_run); a global declared before this fn has already
+               taken its slot, so the fn formula counts globals too */
+            f->label = 1 + cg.nfns + cg.nglobs;
             f->decl = d;
             if (cg.nnames >= CG_MAX_TOPS)
                 return fail(g, "too many top-level declarations");
@@ -1688,7 +1702,7 @@ static void reext(Codegen *g, int r, const CGTyS *t)
     if (!t || t->t.kind != 0) return;
     if (t->t.width == 8) return;
     if (t->t.width == 4 && !t->t.sign) return;   /* 32-bit ops zero the top */
-    mov_rm(g, r, r, 0, t->t.width, t->t.sign ? EXT_S : EXT_Z);
+    mov_rr_narrow(g, r, t->t.width, t->t.sign ? EXT_S : EXT_Z);
 }
 
 static int jcc_of(int op, int sign)
@@ -1844,8 +1858,10 @@ static int gen_addr(Codegen *g, const Expr *e, int r, u32 base)
         if (bt->t.kind != 2) return fail(g, "internal: indexing a non-array");
         esz = bt->t.elem_size;
         /* base address first (its addressing slots start at `base`), then
-           the index (disjoint, after lvalue_size(base) slots) */
-        if (gen_elem_base(g, e->u.idx.base, RG_RAX, base)) return 1;
+           the index (disjoint, after lvalue_size(base) slots); the scaled
+           step is applied in the target register itself, the same running
+           base the field steps of gen_addr walk */
+        if (gen_elem_base(g, e->u.idx.base, r, base)) return 1;
         if (is_foldable(e->u.idx.index)) {
             u64 imm;
             if (fold_imm(g, e->u.idx.index, cg.ty_u64, &imm)) return 1;
@@ -1854,19 +1870,20 @@ static int gen_addr(Codegen *g, const Expr *e, int r, u32 base)
                     return fail(g, "index displacement too large");
                 imm *= esz;
             }
+            if (imm == 0)
+                return 0;
             if (imm <= 0x7FFFFFFFull) {
-                lea_rm(g, RG_RAX, RG_RAX, (s32)imm);
+                lea_rm(g, r, r, (s32)imm);
             } else {
                 mov_ri(g, RG_RCX, imm);
-                lea_ri(g, RG_RAX, RG_RAX, RG_RCX, 0, 0);
+                lea_ri(g, r, r, RG_RCX, 0, 0);
             }
         } else {
             u32 ib = base + lvalue_size(g, e->u.idx.base);
             if (gen_value_reg(g, e->u.idx.index, cg.ty_u64, RG_RCX, ib)) return 1;
             if (esz > 1) imul_ri(g, RG_RCX, RG_RCX, (s32)esz);
-            lea_ri(g, RG_RAX, RG_RAX, RG_RCX, 0, 0);
+            lea_ri(g, r, r, RG_RCX, 0, 0);
         }
-        mov_rr(g, r, RG_RAX, 8);
         return 0;
     }
     default:
@@ -1990,39 +2007,17 @@ static int gen_expr_slot(Codegen *g, const Expr *e, const CGTyS *hint, u32 base)
         if (!tt) return 1;
         if (gen_value_reg(g, e->u.cast.operand, NULL, RG_RAX, base)) return 1;
         if (tt->t.width < 8)
-            mov_rm(g, RG_RAX, RG_RAX, 0, tt->t.width, tt->t.sign ? EXT_S : EXT_Z);
+            mov_rr_narrow(g, RG_RAX, tt->t.width, tt->t.sign ? EXT_S : EXT_Z);
         mov_mr(g, RG_RSP, (s32)TMP_OFF(base), RG_RAX, 8);
         return 0;
     }
     case EX_INDEX: {
-        const CGTyS *bt = expr_type(g, e->u.idx.base, NULL);
-        const CGTyS *et;
-        u32 esz;
-        if (!bt) return 1;
-        if (bt->t.kind != 2) return fail(g, "internal: indexing a non-array");
-        et = bt->t.sub;
-        esz = bt->t.elem_size;
-        if (gen_elem_base(g, e->u.idx.base, RG_RAX, base)) return 1;
-        if (is_foldable(e->u.idx.index)) {
-            u64 imm;
-            if (fold_imm(g, e->u.idx.index, cg.ty_u64, &imm)) return 1;
-            if (esz > 1) {
-                if (imm > 0xFFFFFFFFull / esz)
-                    return fail(g, "index displacement too large");
-                imm *= esz;
-            }
-            if (imm <= 0x7FFFFFFFull) {
-                lea_rm(g, RG_RAX, RG_RAX, (s32)imm);
-            } else {
-                mov_ri(g, RG_RCX, imm);
-                lea_ri(g, RG_RAX, RG_RAX, RG_RCX, 0, 0);
-            }
-        } else {
-            if (gen_value_reg(g, e->u.idx.index, cg.ty_u64, RG_RCX, base)) return 1;
-            if (esz > 1) imul_ri(g, RG_RCX, RG_RCX, (s32)esz);
-            lea_ri(g, RG_RAX, RG_RAX, RG_RCX, 0, 0);
-        }
-        load_mem(g, RG_RAX, RG_RAX, 0, et);
+        /* element read = address of the element (gen_addr, the same path
+           stores and & take), then one load at the element's width */
+        const CGTyS *t = expr_type(g, e, hint);
+        if (!t) return 1;
+        if (gen_addr(g, e, RG_RAX, base)) return 1;
+        load_mem(g, RG_RAX, RG_RAX, 0, t);
         mov_mr(g, RG_RSP, (s32)TMP_OFF(base), RG_RAX, 8);
         return 0;
     }

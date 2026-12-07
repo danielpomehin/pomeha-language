@@ -12,3 +12,5 @@ When `next` asks you to apply a patch: `git apply --recount <path>`, commit, the
 Tasks that touch different files are merged by the script; the integrator chat is used only if that fails.
 
 If a patch does not apply: send the `next` output and the patch to a chat with the relevant files and ask it to fix the failing hunks.
+
+If `done` reports failing tests, it prints which files the failure names and which tasks changed them, and builds `_packs/fix.zip`. Upload it to a new chat ("Follow PROMPT.md"), save the patch as `AI_CONTEXT/patches/fix.patch`, apply it, run `done` again.

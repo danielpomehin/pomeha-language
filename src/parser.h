@@ -54,7 +54,7 @@ struct Type {
     union {
         Type *inner;                          /* TY_PTR: pointee */
         struct { u64 len; Type *elem; } arr;  /* TY_ARRAY: [len]elem */
-        Slice name;                           /* TY_NAMED: struct type name */
+        Slice name;                           /* TY_NAMED: struct or union type name */
     } u;
 };   /* sizeof = 24, align 8 */
 
@@ -133,16 +133,17 @@ struct StmtS {
 /* ---- declaration nodes and program root (docs/ast.md §7) ---- */
 
 typedef struct { Slice name; Type *ty; } Param;   /* 16 bytes */
-typedef struct { Slice name; Type *ty; } Field;   /* 16 bytes, struct field */
+typedef struct { Slice name; Type *ty; } Field;   /* 16 bytes, struct field (syntax.md §4.6) or union member (§4.7) */
 
 typedef enum { DE_FN, DE_LET, DE_STRUCT } DeclKind;
 
 typedef struct {
     u8   kind;     /* DeclKind */
     u8   mut;      /* DE_LET: 1 = 'let mut'; else 0 */
-    u16  pad;      /* always written as 0, never read */
+    u8   is_union; /* DE_STRUCT: 1 = union declaration (docs/ast.md §7.1); else 0 */
+    u8   pad;      /* always written as 0, never read */
     Span span;     /* START of the node: the span of the 'fn' / 'let' /
-                      'struct' token */
+                      'struct' / 'union' token */
     union {
         struct { Slice name; Type *ret; Param *params; u32 nparams; u32 pad; Block *body; } fn;
         struct { Slice name; Type *ty; Expr *init; } let;

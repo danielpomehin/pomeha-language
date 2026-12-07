@@ -26,3 +26,5 @@ T24 Codegen: nested struct literals and array-of-struct literals
 T25 Union keyword in the lexer
 T26 Union AST design in ast.md
 T27 size_of(T) spec, syntax v0.4
+T28 Union parser
+T29 Codegen tests for nested struct literals

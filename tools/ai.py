@@ -114,7 +114,7 @@ def parse_tasks():
     return tasks
 
 
-def make_zip(name, role, files=(), meta="", extra=None, patches=False):
+def make_zip(name, role, files=(), meta="", extra=None, patches=False, patch_list=()):
     OUT.mkdir(exist_ok=True)
     zp = OUT / f"{name}.zip"
     with zipfile.ZipFile(zp, "w", zipfile.ZIP_DEFLATED) as z:
@@ -134,6 +134,8 @@ def make_zip(name, role, files=(), meta="", extra=None, patches=False):
         if patches:
             for pf in sorted(PATCHES.glob("T*.patch"), key=num_key):
                 z.write(pf, f"AI_CONTEXT/patches/{pf.name}")
+        for pf, arc in patch_list:
+            z.write(pf, arc)
     print(f"  created {rel(zp)} ({zp.stat().st_size // 1024} KB)")
 
 
@@ -147,8 +149,19 @@ def do_check(pf):
     return ok
 
 
+def already_applied(pf):
+    r = subprocess.run(["git", "apply", "--check", "--reverse", "--recount", str(pf)], cwd=ROOT,
+                       capture_output=True, text=True)
+    return r.returncode == 0
+
+
 def show_apply(pfs):
     print("Patch(es) ready to apply:")
+    done_already = [p for p in pfs if already_applied(p)]
+    if len(done_already) == len(pfs):
+        for p in pfs:
+            print(f"  {rel(p)}: already applied")
+        return True
     oks = [do_check(p) for p in pfs]
     if all(oks):
         for p in pfs:
@@ -274,7 +287,53 @@ def cmd_next():
                 print(f"Automatic merge not possible ({why}).")
                 return pack_merge(tasks)
     if show_apply([final]):
-        print("After it is applied and tested: python tools/ai.py done")
+        print("When the patch is applied: python tools/ai.py done")
+
+
+def pack_fix(cmd, rc, output):
+    tasks = parse_tasks()
+    pfiles = set(project_files())
+    mentioned = sorted({t for t in re.findall(r"[A-Za-z0-9_./+-]+", output) if t in pfiles})
+    ids = sorted(tasks, key=lambda x: int(x[1:]))
+    changed = {}
+    for t in ids:
+        pf = PATCHES / f"{t}.patch"
+        changed[t] = touched(pf) if pf.exists() else set(tasks[t]["files"])
+    suspects = {f: [t for t in ids if f in changed[t]] for f in mentioned}
+    sus_tasks = sorted({t for ts in suspects.values() for t in ts}, key=lambda x: int(x[1:]))
+    cycle = sorted({f for t in tasks.values() for f in t["files"] if (ROOT / f).is_file()})
+    cycle_kb = sum((ROOT / f).stat().st_size for f in cycle) // 1024
+    files = sorted(set(mentioned) | set(cycle)) if cycle_kb <= BUDGET_KB else list(mentioned)
+    omitted = [f for f in cycle if f not in files]
+    mx = int(ids[-1][1:])
+    n = len(list(SUMS.glob(f"T{mx}-fix*.txt"))) + 1
+    meta = (f"Task: fix a test failure found after applying the patches of this cycle ({', '.join(ids)})\n"
+            f"Failed command: {cmd} (exit {rc}); output in TEST_OUTPUT.txt\n"
+            f"Files named in the output and the tasks that changed them: "
+            + ("; ".join(f"{f} <- {', '.join(ts) or 'no task of this cycle'}" for f, ts in suspects.items()) or "none found")
+            + (f"\nFiles changed in this cycle but not included (too large, ask for them by path if needed): {', '.join(omitted)}" if omitted else "")
+            + f"\nOutput patch file: fix.patch (against the current state: the cycle's patches are already applied)\n"
+            f"Summaries file (only if the role of a file changed): AI_CONTEXT/summaries/T{mx}-fix{n}.txt\n")
+    plist = []
+    for t in (sus_tasks or ids):
+        pf = PATCHES / f"{t}.patch"
+        if pf.exists():
+            plist.append((pf, f"AI_CONTEXT/patches/{t}.patch"))
+    if not plist and (PATCHES / "merged.patch").exists():
+        plist.append((PATCHES / "merged.patch", "AI_CONTEXT/patches/merged.patch"))
+    if (PATCHES / "fix.patch").exists():
+        plist.append((PATCHES / "fix.patch", "AI_CONTEXT/patches/previous-fix.patch"))
+    text = f"$ {cmd}\nexit code {rc}\n\n" + "\n".join(output.splitlines()[-200:]) + "\n"
+    print("Fix archive:")
+    for f, ts in suspects.items():
+        print(f"  {f}  <- {', '.join(ts) if ts else 'not changed by this cycle'}")
+    make_zip("fix", "fix", files, meta, {"TEST_OUTPUT.txt": text, "TASKS.md": TASKS.read_text(encoding="utf-8")},
+             patch_list=plist)
+    kb = sum((ROOT / f).stat().st_size for f in files if (ROOT / f).is_file()) // 1024
+    if kb > BUDGET_KB:
+        print(f"  [LARGE: {kb} KB of files]")
+    print("Upload _packs/fix.zip to a new chat, message: Follow PROMPT.md. Save the patch as AI_CONTEXT/patches/fix.patch,")
+    print("apply it (git apply --recount AI_CONTEXT/patches/fix.patch), then run: python tools/ai.py done")
 
 
 def run_tests():
@@ -288,10 +347,11 @@ def run_tests():
     if r.returncode == 0:
         print("Tests passed.")
         return True
-    out = (r.stdout + r.stderr).strip().splitlines()[-40:]
-    print("\n".join(out))
-    print(f"TESTS FAILED (exit {r.returncode}). Cycle not archived. Send this output and the relevant files to a chat,")
-    print("apply its fix, then run done again (or: python tools/ai.py done --skip-tests).")
+    full = (r.stdout + r.stderr).strip()
+    print("\n".join(full.splitlines()[-20:]))
+    print(f"TESTS FAILED (exit {r.returncode}). Cycle not archived.")
+    pack_fix(cmd, r.returncode, full)
+    print("(to skip the tests: python tools/ai.py done --skip-tests)")
     return False
 
 
