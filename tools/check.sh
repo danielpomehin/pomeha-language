@@ -1,1 +1,1 @@
-sh build.sh test && sh tools/linux_check.sh
+sh build.sh test && sh tools/linux_check.sh && sh tools/corpus_check.sh && sh tools/uefi_check.sh

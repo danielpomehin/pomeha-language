@@ -13,7 +13,9 @@ Do:
 4. Do not create tasks for maintaining AI_CONTEXT (INDEX, LOG, BACKLOG, summaries are maintained by the tooling). PROJECT.md is edited only if a stable fact in it became wrong.
 5. Task ids start at the id in META.md and are consecutive across waves.
 6. Every task gets a `Check:` line: ONE shell command, runnable from the repo root with tools that are already in the repo (build scripts, test runners, existing check scripts), that exits 0 only if the task's acceptance criteria hold, for example compiling the task's sample programs. Use `Check: -` only if no such command is possible. You cannot run it, so keep it simple and use only commands you can see in PROJECT.md or INDEX.md.
+   No pipes, redirects, `&&`, `;` or `$` in the Check command: the tooling runs commands as a single plain command without a shell and rejects shell operators. If you need several steps, write a small check script and call that.
    AI_CONTEXT/test.cmd (if present in the archive) is already run after every wave. Do NOT repeat it (or a part of it) in `Check:`: the tooling runs identical commands only once, so such a Check adds nothing. A Check must verify this specific task (its own sample, its own test file); otherwise write `Check: -`.
+7. A task that changes user-visible behavior (anything the README or other docs describe: commands, flags, output, file formats) must update the related docs itself, or the same plan must contain another task that does. Name the doc file in that task's `Files`.
 
 The tooling rejects a plan that breaks the wave rules (shared files, a task reading a file another task of its wave changes, unknown files) and sends the problem back to you.
 

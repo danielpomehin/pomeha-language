@@ -17,8 +17,8 @@ Rules:
 
 Patch format:
 - Unified diff, git style: `diff --git a/path b/path`, `--- a/path`, `+++ b/path`.
-- New file: `--- /dev/null`, `+++ b/path` (all lines prefixed with `+`). Deleted file: `+++ /dev/null`.
+- New file: `--- /dev/null`, `+++ b/path` (all lines prefixed with `+`), and the line `new file mode 100644` right after the `diff --git` line — without it `git apply` rejects the section. Deleted file: `+++ /dev/null`. Do not mix plain unified sections (without a `diff --git` line) into a git-style patch: `git apply --recount` mis-parses them.
 - Paths relative to repo root, LF line endings, 3 lines of context, context lines copied exactly from the real files.
 - Output as a file with the name given in META.md, or as one single ```diff block. Nothing else inside it.
-- Touch only files allowed by your role/task.
+- Touch only files allowed by your role/task. The tooling verifies the changed-file list with `git apply --numstat` itself: every section of your patch counts, including plain `---`/`+++` sections, and files outside the allowed set (tools/, AI_CONTEXT/prompts/, `.git*` files, anything not named in META.md or your task) are rejected.
 - Summaries file format: one line per file, `path | summary`, at most 20 words, facts only. A summary says what the file IS now (its role and main contents), never what changed. Do not use: New, Added, Updated, Fixed, Synced, now, unchanged, removed. Bad: `New ELF writer, header fix`. Good: `ELF64 image writer for the Linux target: header layout, fixup pass, explicit errors.` Another reader will pick files for tasks from this line alone.
