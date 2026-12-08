@@ -94,15 +94,14 @@ QEMU and OVMF are test-only infrastructure and never enter any shipped artifact.
 docs/         syntax.md, architecture.md, backend.md, testing.md, selfhosting.md
 src/          compiler sources (C11): main.c, lexer.c/.h, parser.c/.h, sema.c/.h, codegen.c/.h, pe.c, elf.c
 tests/        test_lexer.c, test_parser.c, test_sema.c, test_codegen.c, test_elf.c; samples uefi_main.pomeha, linux_main.pomeha
-tools/        ai.py, uefi_check.sh, linux_check.sh
-AI_CONTEXT/   project context: README.md, PROJECT.md, INDEX.md, BACKLOG.md, LOG.md, TASKS.md, summaries
+tools/        check.sh, uefi_check.sh, linux_check.sh, corpus_check.sh
+AI_CONTEXT/   the whole AI workflow system in one folder: ai.py, prompts, USAGE.md, plus project context (PROJECT.md, INDEX.md, BACKLOG.md, LOG.md, TASKS.md, summaries, history)
 build.sh      build script
-USAGE.md      human-side instructions for the AI workflow
 ```
 
 ## AI-assisted workflow
 
-Development runs as a file-driven loop: `python tools/ai.py next` packs the relevant context into `_packs/`, the AI returns a git patch, you apply it with `git apply --recount <path>`, run tests, commit, then `python tools/ai.py done`. See [USAGE.md](USAGE.md).
+Development runs as a file-driven loop: `python AI_CONTEXT/ai.py next` packs the relevant context into `AI_CONTEXT/_packs/`, the AI returns a git patch, you apply it with `git apply --recount <path>`, run tests, commit, then `python AI_CONTEXT/ai.py done`. See [AI_CONTEXT/USAGE.md](AI_CONTEXT/USAGE.md).
 
 ## Documentation
 

@@ -1,2 +1,0 @@
-docs/syntax.md | Language spec pomeha v0.4: lexical syntax, types with struct (4.6) and union (4.7), bindings, expressions, size_of (8.8), section 13 record.
-AI_CONTEXT/summaries/T27.txt | Per-run summaries file: path | summary lines for the files changed by task T27 (docs/syntax.md).

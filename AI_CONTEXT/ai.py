@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Run from anywhere: python tools/ai.py <command>
+"""Run from the project root: python AI_CONTEXT/ai.py <command>
 
   next             decide the next step and prepare archive(s) for the AI (use this)
+  status           short overview: archived waves, plan, patch states (builds no archives)
   integrate        apply the current wave patch, run checks, and roll back automatically on failure
   done [--no-commit] [--skip-tests]  after successful integration: archive the wave and make a
                    git commit (--no-commit: archive only). Checks are skipped only when
@@ -14,14 +15,14 @@
 import hashlib, json, os, re, shlex, shutil, subprocess, sys, zipfile
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(__file__).resolve().parents[1]
 CTX = ROOT / "AI_CONTEXT"
 PATCHES, SUMS, HIST = CTX / "patches", CTX / "summaries", CTX / "history"
 PROJECT, TASKS, LOG, BACKLOG, COUNTER = (CTX / n for n in
                                           ("PROJECT.md", "TASKS.md", "LOG.md", "BACKLOG.md", "counter.txt"))
 STATE = CTX / "state.json"                # applied-wave record, passed checks, approved test.cmd changes
 ALLOWED_FILE = CTX / "patch_allowed.json"  # per-patch allowed path sets, written by pack_fix
-OUT = ROOT / "_packs"
+OUT = CTX / "_packs"          # inside AI_CONTEXT/, ignored by AI_CONTEXT/.gitignore
 SKIP = {".git", "node_modules", "__pycache__", ".venv", "venv", "dist", "build",
         "_packs", "target", ".idea", ".vscode"}
 SKIP_FILES = {".gitignore"}
@@ -30,15 +31,21 @@ CHUNK_KB = 300
 BUDGET_KB = 40
 MAX_FILES = 3  # files a task may change
 MAX_WAVES, MAX_PER_WAVE, MAX_TASKS = 3, 5, 12
+LOG_TAIL = 40  # LOG.md lines packed into each archive
 rel = lambda p: Path(p).relative_to(ROOT).as_posix()
 TEST_CMD = "AI_CONTEXT/test.cmd"
 
 
 SHELL_META = re.compile(r"[|;&<>`$()]")
+# Patch features the workflow never allows: rename/copy sections hide the old path
+# from `git apply --numstat` (a rename out of AI_CONTEXT/prompts/ or into an allowed path would
+# slip past the path checks), and non-regular new files (symlink 120000, gitlink
+# 160000) can point reads and checks outside the repository.
+RENAME_COPY = re.compile(r"(?m)^(rename|copy) (?:from|to) ")
+BAD_MODE = re.compile(r"(?m)^new (?:file )?mode (?!100(?:644|755)\b)(\S+)")
 
 def run_checked_command(command, label):
     """Run a simple executable + arguments only; require interactive approval."""
-    import shlex
     if SHELL_META.search(command):
         raise RuntimeError(f"{label} uses shell operators or expansion; run it manually or simplify it.")
     argv = shlex.split(command, posix=(os.name != "nt"))
@@ -171,12 +178,21 @@ def verify_wave_applied(tasks):
 
 # ---- patch validation -------------------------------------------------------
 
+GIT_CONFIG_NAMES = {".gitignore", ".gitattributes", ".gitmodules"}
+
+
 def hard_denied(path):
-    """Paths no AI patch may ever change: tools/, AI_CONTEXT/prompts/ and .git* files."""
-    parts = Path(path).parts
-    return (parts[0] == "tools"
-            or (parts[0] == "AI_CONTEXT" and len(parts) > 1 and parts[1] == "prompts")
-            or any(x.startswith(".git") for x in parts))
+    """Paths no AI patch may ever change: AI_CONTEXT/ai.py, AI_CONTEXT/test_ai.py, AI_CONTEXT/prompts/,
+    .git directories, the root .github and git config files (.gitignore, .gitattributes, .gitmodules).
+    Compared case-insensitively: on case-insensitive file systems `Ai.py` is the same file as `ai.py`."""
+    parts = tuple(x.casefold() for x in Path(path).parts)
+    if not parts:
+        return False
+    if parts[0] == ".github" or ".git" in parts:
+        return True
+    if parts[0] == "ai_context" and len(parts) > 1 and parts[1] in ("ai.py", "test_ai.py", "prompts"):
+        return True
+    return parts[-1] in GIT_CONFIG_NAMES
 
 
 def patch_sections(pf, target):
@@ -219,6 +235,11 @@ def allowed_for_merged(tasks):
     return out
 
 
+def summarize_name():
+    n = len(list(SUMS.glob(f"T{counter()}-s*.txt"))) + 1
+    return f"AI_CONTEXT/summaries/T{counter()}-s{n}.txt"
+
+
 def fix_summaries_name(mx):
     n = len(list(SUMS.glob(f"T{mx}-fix*.txt"))) + 1
     return f"AI_CONTEXT/summaries/T{mx}-fix{n}.txt"
@@ -255,7 +276,7 @@ def allowed_for_patch(pf, tasks):
     if m:
         return start_allowed(int(m.group(1)))
     if name == "summarize.patch":
-        return {f"AI_CONTEXT/summaries/T{counter()}-s1.txt"}
+        return {summarize_name()}
     m = re.fullmatch(r"(T\d+)\.patch", name)
     if m and m.group(1) in tasks:
         return allowed_for_task(tasks[m.group(1)])
@@ -264,10 +285,12 @@ def allowed_for_patch(pf, tasks):
 
 def validate_patch_file(pf, allowed, label):
     """Validate one patch: parseable by git apply, only allowed paths, no hard-denied
-    paths, user confirmation for AI_CONTEXT/test.cmd, applies cleanly when unapplied."""
+    paths, no renames/copies or non-regular new files, user confirmation for
+    AI_CONTEXT/test.cmd, applies cleanly when unapplied."""
     problems = []
     if not pf.is_file():
         return problems
+    text = pf.read_text(encoding="utf-8", errors="replace")
     paths = patch_paths(pf)
     if paths is None:
         r = subprocess.run(["git", "apply", "--check", "--recount", str(pf)], cwd=ROOT,
@@ -277,22 +300,28 @@ def validate_patch_file(pf, allowed, label):
         return problems
     if not paths:
         problems.append(f"{label} contains no file changes")
+    m = RENAME_COPY.search(text)
+    if m:
+        problems.append(f"{label} uses a {m.group(1)} section: renames and copies are not supported; "
+                        "output a delete section and a new-file section instead")
+    m = BAD_MODE.search(text)
+    if m:
+        problems.append(f"{label} sets a non-regular file mode ({m.group(0).strip()}): "
+                        "patches may create only regular files (modes 100644 and 100755)")
     denied = sorted(p for p in paths if hard_denied(p))
     if denied:
         problems.append(f"{label} changes files it must never change: {', '.join(denied)} "
-                        f"(tools/, AI_CONTEXT/prompts/ and .git* files are off limits for AI patches)")
+                        f"(AI_CONTEXT/ai.py, AI_CONTEXT/prompts/ and git config files are off limits for AI patches)")
     if allowed is not None:
         extra = sorted(set(paths) - set(allowed) - set(denied))
         if extra:
             problems.append(f"{label} changes files outside its allowed set: {', '.join(extra)}")
     if TEST_CMD in paths:
         confirm_test_cmd_change(pf, label, problems)
-    if not already_applied(pf):
-        r = subprocess.run(["git", "apply", "--check", "--recount", str(pf)], cwd=ROOT,
-                           capture_output=True, text=True)
-        if r.returncode != 0:
-            problems.append(f"{label} does not apply: "
-                            + ((r.stderr or r.stdout).strip().splitlines() or ["?"])[0])
+    status, res = patch_status(pf)
+    if status == "conflict":
+        problems.append(f"{label} does not apply: "
+                        + ((res.stderr or res.stdout).strip().splitlines() or ["?"])[0])
     return problems
 
 
@@ -300,7 +329,7 @@ def validate_patches(tasks):
     problems = []
     for t in sorted(tasks):
         pf = PATCHES / f"{t}.patch"
-        if not pf.exists() or already_applied(pf):
+        if not pf.exists():
             continue
         problems += validate_patch_file(pf, allowed_for_task(tasks[t]), f"{t}.patch")
     return problems
@@ -308,7 +337,7 @@ def validate_patches(tasks):
 
 # ---- packing ----------------------------------------------------------------
 
-def project_files():
+def _candidate_files():
     try:
         r = subprocess.run(["git", "ls-files", "-co", "--exclude-standard"], cwd=ROOT,
                            capture_output=True, text=True, check=True)
@@ -318,19 +347,33 @@ def project_files():
         for d, ds, fs in os.walk(ROOT):
             ds[:] = [x for x in ds if x not in SKIP]
             paths += [rel(Path(d) / f) for f in fs]
-    res = []
-    for p in sorted(set(paths)):
+    return sorted(set(paths))
+
+
+def scan_project():
+    """Files that are packed and indexed, plus {path: reason} for the skipped ones
+    (too large for the archives or not UTF-8 text). The skipped files must still be
+    visible: INDEX.md lists them so the AI can ask for them by path."""
+    res, skipped = [], {}
+    for p in _candidate_files():
         fp, parts = ROOT / p, Path(p).parts
         if parts[0] == "AI_CONTEXT" or p in SKIP_FILES or any(x in SKIP for x in parts) or not fp.is_file():
             continue
-        if fp.stat().st_size > MAX_BYTES:
+        size = fp.stat().st_size
+        if size > MAX_BYTES:
+            skipped[p] = f"too large ({max(1, size // 1024)} KB)"
             continue
         try:
             fp.read_text(encoding="utf-8")
         except Exception:
+            skipped[p] = "not UTF-8 text"
             continue
         res.append(p)
-    return res
+    return res, skipped
+
+
+def project_files():
+    return scan_project()[0]
 
 
 def num_key(f):
@@ -350,14 +393,21 @@ def load_sums():
 
 
 def cmd_index():
-    sums, lines, missing = load_sums(), ["# INDEX (generated by tools/ai.py; path | lines and KB | summary)", ""], []
-    for p in project_files():
+    files, skipped = scan_project()
+    sums, lines, missing = load_sums(), ["# INDEX (generated by AI_CONTEXT/ai.py; path | lines and KB | summary)", ""], []
+    for p in files:
         n = len((ROOT / p).read_text(encoding="utf-8").splitlines())
         kb = max(1, round((ROOT / p).stat().st_size / 1024))
         s = sums.get(p)
         if not s:
             s = "(no summary)"; missing.append(p)
         lines.append(f"{p} | {n}L {kb}K | {s}")
+    if skipped:
+        lines.append("")
+        lines.append("# Not packed: too large or not UTF-8. Ask for these by path if needed.")
+        for p in sorted(skipped):
+            kb = max(1, round((ROOT / p).stat().st_size / 1024))
+            lines.append(f"{p} | {kb}K | {skipped[p]}")
     CTX.mkdir(exist_ok=True)
     (CTX / "INDEX.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
     return missing
@@ -393,7 +443,7 @@ def read_plan():
     """TASKS.md = '# Wave N' sections of '## T<id> title' tasks, then '## Backlog'. No wave heading = wave 1."""
     text = TASKS.read_text(encoding="utf-8")
     items, backlog, wave = [], "", 1
-    for part in re.split(r"(?m)^(?=#{1,2} )", text):
+    for part in re.split(r"(?m)^(?=# Wave \d+|## T\d+|## Backlog)", text):
         m = re.match(r"# Wave (\d+)", part)
         if m:
             wave = int(m.group(1))
@@ -445,7 +495,7 @@ def make_zip(name, role, files=(), meta="", extra=None, patches=False, patch_lis
             elif (CTX / f).exists():
                 z.write(CTX / f, f"AI_CONTEXT/{f}")
         if LOG.exists():
-            tail = "\n".join(LOG.read_text(encoding="utf-8").splitlines()[-40:]) + "\n"
+            tail = "\n".join(LOG.read_text(encoding="utf-8").splitlines()[-LOG_TAIL:]) + "\n"
             z.writestr("AI_CONTEXT/LOG.md", tail)
         z.write(CTX / "prompts" / f"{role}.md", "PROMPT.md")
         z.writestr("META.md", meta)
@@ -475,9 +525,12 @@ def do_check(pf):
 def patch_status(pf):
     """Classify a patch against the current worktree: applied | applicable | conflict.
 
-    Primary signals are exact forward/reverse --check. A soft reverse with
-    --ignore-whitespace is used only as a fallback to reduce false negatives
-    when later edits shifted context slightly but the change is still present.
+    Returns (status, result): result is the git apply run that decided it (the
+    forward check when the patch is not applied), so callers can reuse its
+    output instead of running the same check again.
+
+    Exact forward/reverse --check only: a match that needs --ignore-whitespace is a
+    conflict, because whitespace is significant (Python, Makefile) and "applied" must be true.
     """
     def run(args):
         return subprocess.run(
@@ -487,25 +540,22 @@ def patch_status(pf):
 
     rev = run(["--reverse"])
     if rev.returncode == 0:
-        return "applied"
+        return "applied", rev
     fwd = run([])
     if fwd.returncode == 0:
-        return "applicable"
-    # Soft reverse: tolerate whitespace/context drift after subsequent edits.
-    if run(["--reverse", "--ignore-whitespace"]).returncode == 0:
-        return "applied"
-    return "conflict"
+        return "applicable", fwd
+    return "conflict", fwd
 
 
 def already_applied(pf):
-    return patch_status(pf) == "applied"
+    return patch_status(pf)[0] == "applied"
 
 
 def show_apply(pfs):
     print("Patch status:")
     all_applied = True
     for p in pfs:
-        st = patch_status(p)
+        st, _ = patch_status(p)
         if st == "applied":
             print(f"  {rel(p)}: already applied")
         elif st == "applicable":
@@ -538,6 +588,11 @@ def pack_start():
     for i, ch in enumerate(chunks, 1):
         meta = (f"Part {i} of {len(chunks)}\nOutput patch file: start-{i}.patch\n"
                 f"Summaries file to create: AI_CONTEXT/summaries/T0-{i}.txt\n")
+        if len(chunks) > 1 and i == 1:
+            meta += (f"Note: this archive holds only part 1 of {len(chunks)} of the project's files "
+                     "(INDEX.md still lists every file). The other parts are summarized by separate chats "
+                     "into AI_CONTEXT/summaries/T0-<n>.txt. If anything essential (purpose, goals, stack, "
+                     "run/test/build) may live in those parts, ask the user before you finalize PROJECT.md.\n")
         make_zip(f"start-{i}", "start" if i == 1 else "summarize", ch, meta)
     print("Upload each zip to a separate chat, message: Follow PROMPT.md.")
     print("Answer its questions. Save each patch as AI_CONTEXT/patches/start-<n>.patch, then run next.")
@@ -545,7 +600,7 @@ def pack_start():
 
 def pack_summarize(missing):
     print(f"{len(missing)} file(s) have no summary:")
-    meta = f"Output patch file: summarize.patch\nSummaries file to create: AI_CONTEXT/summaries/T{counter()}-s1.txt\n"
+    meta = f"Output patch file: summarize.patch\nSummaries file to create: {summarize_name()}\n"
     make_zip("summarize", "summarize", missing, meta)
     print("Upload the zip, message: Follow PROMPT.md. Save the patch as AI_CONTEXT/patches/summarize.patch, then run next.")
 
@@ -578,10 +633,10 @@ def pack_tasks(tasks, pending):
         ctx = list(dict.fromkeys(tasks[t]["files"] + tasks[t]["read"]))
         for f in ctx:
             if not (ROOT / f).is_file() and f not in tasks[t]["new"]:
-                print(f"    WARNING: {f} does not exist (the plan may be stale; see: python tools/ai.py replan)")
+                print(f"    WARNING: {f} does not exist (the plan may be stale; see: python AI_CONTEXT/ai.py replan)")
         for f in tasks[t]["new"]:
             if (ROOT / f).is_file():
-                print(f"    WARNING: {f} is marked (new) but already exists (stale plan? python tools/ai.py replan)")
+                print(f"    WARNING: {f} is marked (new) but already exists (stale plan? python AI_CONTEXT/ai.py replan)")
         make_zip(t, "work", ctx, meta, {"TASK.md": tasks[t]["text"]}, index_text=worker_index(ctx))
         kb = sum((ROOT / f).stat().st_size for f in ctx if (ROOT / f).is_file()) // 1024
         big = f"  [LARGE: {kb} KB, budget {BUDGET_KB}; consider splitting or trimming Read]" if kb > BUDGET_KB else f"  [{kb} KB]"
@@ -680,8 +735,8 @@ def validate_plan():
 def cmd_next():
     PATCHES.mkdir(parents=True, exist_ok=True)
     waves_done = len([d for d in HIST.iterdir() if d.is_dir()]) if HIST.is_dir() else 0
-    if waves_done and waves_done % 5 == 0:
-        print(f"{waves_done} waves archived: consider an audit (python tools/ai.py audit).")
+    if waves_done and waves_done % 5 == 0 and not TASKS.exists():
+        print(f"{waves_done} waves archived: consider an audit (python AI_CONTEXT/ai.py audit).")
     cmd_index()
     left = []
     for p in sorted(PATCHES.glob("start-*.patch")):
@@ -767,9 +822,54 @@ def cmd_next():
         print("Send the problem and the patch back to the chat that produced it, then run next.")
         return
     if show_apply([final]):
-        print("Recommended: python tools/ai.py integrate")
+        print("Recommended: python AI_CONTEXT/ai.py integrate")
         print("This applies the wave patch, runs checks, and automatically rolls it back if checks fail.")
-        print("After success: python tools/ai.py done")
+        print("After success: python AI_CONTEXT/ai.py done")
+
+
+def cmd_status():
+    """Short overview: archived waves, plan state, patch states. Builds no archives."""
+    dirs = sorted((d for d in HIST.iterdir() if d.is_dir()), key=num_key) if HIST.is_dir() else []
+    print(f"Archived waves: {len(dirs)}" + (f" (last: {dirs[-1].name})" if dirs else ""))
+    if not PROJECT.exists():
+        print("Not initialized: no AI_CONTEXT/PROJECT.md. Run python AI_CONTEXT/ai.py next.")
+        return
+    notes = []
+    if (CTX / "INTEGRATION_FAILURE.txt").is_file():
+        notes.append("an integration failed and was rolled back (AI_CONTEXT/INTEGRATION_FAILURE.txt)")
+    if (PATCHES / "fix.patch").is_file():
+        notes.append("fix.patch is waiting in AI_CONTEXT/patches/")
+    if notes:
+        print("; ".join(notes))
+    st = load_state()
+    if st.get("tasks"):
+        print(f"Recorded: wave {'/'.join(st['tasks'])} verified as applied, "
+              + ("checks passed" if st.get("checks") else "checks not recorded yet") + ".")
+    if TASKS.exists():
+        try:
+            errors, warns = validate_plan()
+            print_overview()
+            for e in errors:
+                print("  plan problem:", e)
+            for w in warns:
+                print("  plan warning:", w)
+            tasks = parse_tasks()
+            for t in sorted(tasks, key=lambda x: int(x[1:])):
+                pf = PATCHES / f"{t}.patch"
+                stt = "no patch yet" if not pf.is_file() else patch_status(pf)[0]
+                print(f"  {t} {tasks[t]['title']}: {stt}"
+                      + (f"; Check: {tasks[t]['check']}" if tasks[t]["check"] else ""))
+        except SystemExit:
+            print("AI_CONTEXT/TASKS.md cannot be parsed; run python AI_CONTEXT/ai.py next.")
+    else:
+        bl = BACKLOG.read_text(encoding="utf-8") if BACKLOG.exists() else ""
+        n = len([ln for ln in bl.splitlines() if ln.strip()])
+        print("No active plan" + (f"; BACKLOG.md holds {n} line(s)." if n else "."))
+    missing = cmd_index()
+    if missing:
+        print(f"{len(missing)} file(s) without a summary; python AI_CONTEXT/ai.py next will pack them for a summarizer chat.")
+    for p in lint_summaries():
+        print(f"  summary of {p} reads like a change note")
 
 
 def pack_fix(failures, replace=False):
@@ -781,7 +881,7 @@ def pack_fix(failures, replace=False):
     """
     tasks = parse_tasks()
     pfiles = set(project_files())
-    alltext = "\n".join(f["output"] for f in failures)
+    alltext = "\n".join(f["output"] for f in failures).replace("\\", "/").replace(ROOT.as_posix() + "/", "")
     mentioned = sorted({t for t in re.findall(r"[A-Za-z0-9_./+-]+", alltext) if t in pfiles})
     ids = sorted(tasks, key=lambda x: int(x[1:]))
     changed = {}
@@ -812,7 +912,7 @@ def pack_fix(failures, replace=False):
                 "patch (the user saves it over AI_CONTEXT/patches/merged.patch): your ONE patch must contain\n"
                 "ALL changes of the wave's task patches plus the fixes for the failures (merge them like the\n"
                 "Integrator role does). Do not apply the failed patch yourself and do not create fix.patch:\n"
-                "python tools/ai.py integrate applies your single patch.\n"
+                "python AI_CONTEXT/ai.py integrate applies your single patch.\n"
                 "A 'check Tn' is the acceptance command of task Tn; fix the code, change the check only if it is wrong.\n"
                 + "Files named in the output and the tasks that changed them: "
                 + ("; ".join(f"{f} <- {', '.join(ts) or 'no task of this cycle'}" for f, ts in suspects.items()) or "none found")
@@ -858,10 +958,10 @@ def pack_fix(failures, replace=False):
     if replace:
         print("Upload _packs/fix.zip to a new chat, message: Follow PROMPT.md.")
         print("Save its patch as AI_CONTEXT/patches/merged.patch (it REPLACES the failed patch), then run:")
-        print("python tools/ai.py integrate")
+        print("python AI_CONTEXT/ai.py integrate")
     else:
         print("Upload _packs/fix.zip to a new chat, message: Follow PROMPT.md. Save the patch as AI_CONTEXT/patches/fix.patch,")
-        print("apply it (git apply --recount AI_CONTEXT/patches/fix.patch), then run: python tools/ai.py done")
+        print("apply it (git apply --recount AI_CONTEXT/patches/fix.patch), then run: python AI_CONTEXT/ai.py done")
 
 
 def run_checks(tasks):
@@ -919,7 +1019,7 @@ def cmd_integrate():
     elif len(tasks) == 1:
         patch = PATCHES / f"{next(iter(tasks))}.patch"
     else:
-        sys.exit("merged.patch is missing; run python tools/ai.py next first")
+        sys.exit("merged.patch is missing; run python AI_CONTEXT/ai.py next first")
 
     problems = validate_patch_file(patch, allowed_for_patch(patch, tasks), rel(patch))
     if problems:
@@ -930,7 +1030,7 @@ def cmd_integrate():
 
     if already_applied(patch):
         record_applied(sorted(tasks), wave_patch_names(tasks))
-        sys.exit(f"{rel(patch)} is already applied; run python tools/ai.py done")
+        sys.exit(f"{rel(patch)} is already applied; run python AI_CONTEXT/ai.py done")
 
     check = subprocess.run(
         ["git", "apply", "--check", "--recount", str(patch)],
@@ -953,7 +1053,7 @@ def cmd_integrate():
     if not failures:
         record_checks_passed()
         print("All checks passed.")
-        print("Finish and archive with: python tools/ai.py done")
+        print("Finish and archive with: python AI_CONTEXT/ai.py done")
         return
 
     # Preserve diagnostic output before attempting rollback.
@@ -1040,7 +1140,7 @@ def cmd_done(skip_tests=False, commit=False):
     (dest / "TASKS.md").write_text("".join(i["text"] + "\n" for i in cur), encoding="utf-8")
     with LOG.open("a", encoding="utf-8") as f:
         for i in cur:
-            f.write(f"{i['id']} {i['title']}\n")
+            f.write(f"{i['id']} {i['title']}" + (f" (files: {', '.join(i['files'])})" if i["files"] else "") + "\n")
     plan_finished = not rest
     if rest:
         out = []
@@ -1059,6 +1159,7 @@ def cmd_done(skip_tests=False, commit=False):
     cmd_index()
     clear_state()  # the wave is archived; the recorded verification no longer applies
 
+    commit_failed = False
     if commit:
         msg = f"Wave {wave}: " + "; ".join(f"{i['id']} {i['title']}" for i in cur)
         book = [LOG, CTX / "INDEX.md", COUNTER, TASKS, dest]
@@ -1077,13 +1178,21 @@ def cmd_done(skip_tests=False, commit=False):
         if r.returncode == 0:
             r = subprocess.run(["git", "commit", "-m", msg], cwd=ROOT, capture_output=True, text=True)
         if r.returncode != 0:
+            commit_failed = True
             print("git commit FAILED (wave archived; commit manually): " + (r.stderr or r.stdout).strip())
         else:
             print("Committed: " + ", ".join(staged))
-    for pf in PATCHES.glob("*.patch"):
-        pf.unlink()
+    if commit_failed:
+        kept = dest / "patches"
+        kept.mkdir(exist_ok=True)
+        for pf in PATCHES.glob("*.patch"):
+            shutil.move(str(pf), str(kept / pf.name))
+        print(f"Wave patches kept in {rel(kept)}; delete them after the manual commit.")
+    else:
+        for pf in PATCHES.glob("*.patch"):
+            pf.unlink()
     print(f"Wave archived to {rel(dest)}." + (f" {len({i['wave'] for i in rest})} planned wave(s) left." if rest else " Plan finished."))
-    print("Run: python tools/ai.py next")
+    print("Run: python AI_CONTEXT/ai.py next")
 
 
 def cmd_replan():
@@ -1101,7 +1210,7 @@ def cmd_replan():
     old = BACKLOG.read_text(encoding="utf-8").strip() if BACKLOG.exists() else ""
     BACKLOG.write_text("\n".join(lines + [body or old]).strip() + "\n", encoding="utf-8")
     TASKS.unlink()
-    print(f"{len(items)} unfinished task(s) moved to BACKLOG.md. Run: python tools/ai.py next (it will plan again)")
+    print(f"{len(items)} unfinished task(s) moved to BACKLOG.md. Run: python AI_CONTEXT/ai.py next (it will plan again)")
 
 
 def cmd_audit():
@@ -1109,7 +1218,7 @@ def cmd_audit():
     if TASKS.exists():
         sys.exit("audit is allowed only when there is no active plan (finish the waves or run replan first)")
     if not PROJECT.exists():
-        sys.exit("no AI_CONTEXT/PROJECT.md: run python tools/ai.py next (initialization) before an audit")
+        sys.exit("no AI_CONTEXT/PROJECT.md: run python AI_CONTEXT/ai.py next (initialization) before an audit")
     if not BACKLOG.exists():
         BACKLOG.write_text("", encoding="utf-8")  # the auditor compares BACKLOG.md with PROJECT.md
     cmd_index()
@@ -1128,6 +1237,8 @@ if __name__ == "__main__":
         sys.exit(__doc__)
     if a[0] == "next":
         cmd_next()
+    elif a[0] == "status":
+        cmd_status()
     elif a[0] == "integrate":
         cmd_integrate()
     elif a[0] == "done":

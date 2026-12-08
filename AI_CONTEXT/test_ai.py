@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
-"""Tests for tools/ai.py — standard library only, no dependencies.
+"""Tests for AI_CONTEXT/ai.py — standard library only, no dependencies.
 
-Run from anywhere: python tools/test_ai.py
+Run from anywhere: python AI_CONTEXT/test_ai.py
 
 Every test builds its own throwaway git repository (temp dir), installs the
-workflow system (tools/ai.py + AI_CONTEXT/) into it and drives the real
+workflow system (the AI_CONTEXT/ folder) into it and drives the real
 command line. Interactive [y/N] prompts are answered through a pty.
 """
 import json, os, pty, shutil, subprocess, sys, tempfile, termios, unittest, zipfile
 from pathlib import Path
 
-TEMPLATE = Path(__file__).resolve().parent.parent
+TEMPLATE = Path(__file__).resolve().parents[1]
 OK = "python check_ok.py"
 FAIL = "python check_fail.py"
 
@@ -25,10 +25,16 @@ class WaveTest(unittest.TestCase):
             self.git("checkout", "-q", "-b", "main")
         self.git("config", "user.email", "test@example.com")
         self.git("config", "user.name", "Test")
-        (self.repo / "tools").mkdir()
-        shutil.copy(TEMPLATE / "tools" / "ai.py", self.repo / "tools" / "ai.py")
-        shutil.copytree(TEMPLATE / "AI_CONTEXT", self.repo / "AI_CONTEXT")
-        (self.repo / ".gitignore").write_text("_packs/\n")
+        # only the system itself, never the host project's own state (PROJECT.md, history, summaries ...)
+        ctx = self.repo / "AI_CONTEXT"
+        ctx.mkdir()
+        for name in ("ai.py", "test_ai.py", "README.md", "USAGE.md", ".gitignore"):
+            shutil.copy(TEMPLATE / "AI_CONTEXT" / name, ctx / name)
+        shutil.copytree(TEMPLATE / "AI_CONTEXT" / "prompts", ctx / "prompts")
+        for d in ("history", "patches", "summaries"):
+            (ctx / d).mkdir()
+            (ctx / d / ".gitkeep").write_text("")
+        (self.repo / ".gitignore").write_text("*.log\n")
         self.git("add", "-A")
         self.git("commit", "-qm", "init")
 
@@ -50,15 +56,15 @@ class WaveTest(unittest.TestCase):
         return (self.repo / relpath).read_text(encoding="utf-8")
 
     def tool(self, *args, answers=None):
-        """Run tools/ai.py in the throwaway repo; `answers` feed a pty for [y/N] prompts."""
+        """Run ai.py in the throwaway repo; `answers` feed a pty for [y/N] prompts."""
         if answers is None:
-            return subprocess.run([sys.executable, "tools/ai.py", *args], cwd=self.repo,
+            return subprocess.run([sys.executable, "AI_CONTEXT/ai.py", *args], cwd=self.repo,
                                   capture_output=True, text=True)
         m, s = pty.openpty()
         attrs = termios.tcgetattr(s)
         attrs[3] &= ~termios.ECHO
         termios.tcsetattr(s, termios.TCSANOW, attrs)
-        p = subprocess.Popen([sys.executable, "tools/ai.py", *args], cwd=self.repo,
+        p = subprocess.Popen([sys.executable, "AI_CONTEXT/ai.py", *args], cwd=self.repo,
                              stdin=s, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         os.close(s)
         try:
@@ -90,7 +96,7 @@ class WaveTest(unittest.TestCase):
         self.write("check_fail.py", "import sys\nsys.exit(3)\n")
         self.write("AI_CONTEXT/summaries/base.txt",
                    "src/app.py | demo entry\nREADME.md | docs\ncheck_ok.py | ok check\n"
-                   "check_fail.py | failing check\ntools/ai.py | workflow tool\n")
+                   "check_fail.py | failing check\n")
         self.write("AI_CONTEXT/test.cmd", test_cmd + "\n")
         self.git("add", "-A")
         self.git("commit", "-qm", "base")
@@ -208,10 +214,10 @@ class WaveTest(unittest.TestCase):
         self.setup_project()
         self.run_next_until_applied()
         cases = {
-            "tools/evil.py": self.new_file_section("tools/evil.py", "evil\n"),
+            "AI_CONTEXT/ai.py": self.new_file_section("AI_CONTEXT/ai.py", "evil\n"),
             "AI_CONTEXT/prompts/new.md": self.new_file_section("AI_CONTEXT/prompts/new.md", "hi\n"),
             ".gitignore": ("diff --git a/.gitignore b/.gitignore\n--- a/.gitignore\n+++ b/.gitignore\n"
-                           "@@ -1 +1,2 @@\n _packs/\n+secret\n"),
+                           "@@ -1 +1,2 @@\n *.log\n+secret\n"),
         }
         for path, section in cases.items():
             with self.subTest(path=path):
@@ -386,7 +392,7 @@ class WaveTest(unittest.TestCase):
         self.assertIsNone(self.state())  # the applied record was cleared after the rollback
         # task patches and plan are preserved; the failed patch goes into the archive
         self.assertTrue((self.repo / "AI_CONTEXT" / "patches" / "T1.patch").exists())
-        z = zipfile.ZipFile(self.repo / "_packs" / "fix.zip")
+        z = zipfile.ZipFile(self.repo / "AI_CONTEXT" / "_packs" / "fix.zip")
         names = z.namelist()
         self.assertIn("AI_CONTEXT/patches/T1.patch", names)
         meta = z.read("META.md").decode()
@@ -453,16 +459,17 @@ class WaveTest(unittest.TestCase):
         self.assertIn("src/app.py", r.stdout)
 
     def test_usage_describes_single_main_flow(self):
-        usage = (TEMPLATE / "USAGE.md").read_text(encoding="utf-8")
+        usage = (TEMPLATE / "AI_CONTEXT" / "USAGE.md").read_text(encoding="utf-8")
         self.assertIn("The one main flow", usage)
-        self.assertIn("python tools/ai.py integrate", usage)
-        self.assertIn("python tools/ai.py done", usage)
+        self.assertIn("python AI_CONTEXT/ai.py integrate", usage)
+        self.assertIn("python AI_CONTEXT/ai.py done", usage)
         self.assertIn("skips the checks", usage)
         self.assertIn("exactly those patch hashes", usage)
         self.assertIn("never uses `git add -A`", usage)
-        self.assertIn("python tools/ai.py audit", usage)
+        self.assertIn("python AI_CONTEXT/ai.py audit", usage)
         self.assertIn("ONE command per line", usage)
         self.assertIn("after every 5 archived waves", usage)
+        self.assertIn("python AI_CONTEXT/ai.py status", usage)
 
     # ---- P2-8: audit ------------------------------------------------------------
 
@@ -482,7 +489,7 @@ class WaveTest(unittest.TestCase):
         (self.repo / "AI_CONTEXT" / "TASKS.md").unlink()
         r = self.tool("audit")
         self.assertEqual(r.returncode, 0, r.stdout)
-        zp = self.repo / "_packs" / "audit-1.zip"
+        zp = self.repo / "AI_CONTEXT" / "_packs" / "audit-1.zip"
         self.assertTrue(zp.exists())
         z = zipfile.ZipFile(zp)
         names = z.namelist()
@@ -517,7 +524,106 @@ class WaveTest(unittest.TestCase):
         (self.repo / "AI_CONTEXT" / "history" / "T5-T5").mkdir()
         r = self.tool("next")
         self.assertIn("consider an audit", r.stdout)
-        self.assertIn("python tools/ai.py audit", r.stdout)
+        self.assertIn("python AI_CONTEXT/ai.py audit", r.stdout)
+
+    # ---- hardening: renames, special file modes, applied patches, status -------
+
+    def rename_patch(self, source="src/app.py"):
+        return ("diff --git a/%s b/AI_CONTEXT/summaries/T1.txt\n" % source
+                + "similarity index 100%\n"
+                + f"rename from {source}\n"
+                + "rename to AI_CONTEXT/summaries/T1.txt\n")
+
+    def test_rename_section_rejected(self):
+        self.setup_project()
+        self.run_next_until_applied()
+        self.write("AI_CONTEXT/patches/T1.patch", self.rename_patch())
+        r = self.tool("next")
+        self.assertIn("rename", r.stdout)
+        self.assertIn("not supported", r.stdout)
+
+    def test_applied_rename_rejected(self):
+        # `next` used to skip already-applied patches without any path validation;
+        # the source is a file the plan does not name, so patch validation is what fires
+        self.setup_project()
+        self.run_next_until_applied(apply=False)
+        self.write("AI_CONTEXT/patches/T1.patch", self.rename_patch("check_ok.py"))
+        r = self.git("apply", "--recount", "AI_CONTEXT/patches/T1.patch")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        r = self.tool("next")
+        self.assertIn("not supported", r.stdout)
+
+    def test_symlink_new_file_rejected(self):
+        # the summaries file is inside the allowed set, so only the mode check sees this
+        self.setup_project()
+        self.run_next_until_applied(apply=False)
+        link = ("diff --git a/src/app.py b/src/app.py\n"
+                "--- a/src/app.py\n+++ b/src/app.py\n"
+                "@@ -1,2 +1,2 @@\n def main():\n-    print('v1')\n+    print('v2')\n"
+                "diff --git a/AI_CONTEXT/summaries/T1.txt b/AI_CONTEXT/summaries/T1.txt\n"
+                "new file mode 120000\n--- /dev/null\n+++ b/AI_CONTEXT/summaries/T1.txt\n"
+                "@@ -0,0 +1 @@\n+/etc/passwd\n")
+        self.write("AI_CONTEXT/patches/T1.patch", link)
+        r = self.tool("next")
+        self.assertIn("non-regular file mode", r.stdout)
+        self.assertIn("120000", r.stdout)
+
+    def test_index_lists_skipped_files(self):
+        self.setup_project()
+        self.write("big.dat", "x" * (210 * 1024))
+        (self.repo / "raw.bin").write_bytes(b"\x00\xff" * 64)
+        r = self.tool("index")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        index = self.read("AI_CONTEXT/INDEX.md")
+        self.assertIn("big.dat", index)
+        self.assertIn("too large", index)
+        self.assertIn("raw.bin", index)
+        self.assertIn("not UTF-8", index)
+
+    def test_start_archive_notes_partial_view(self):
+        for i in range(4):
+            self.write(f"src/mod{i}.py", "# " + "x" * 80000 + "\n")
+        r = self.tool("next")
+        self.assertIn("Initialization, 2 archive(s)", r.stdout)
+        meta = zipfile.ZipFile(self.repo / "AI_CONTEXT" / "_packs" / "start-1.zip").read("META.md").decode()
+        self.assertIn("part 1 of 2", meta)
+        self.assertIn("separate chats", meta)
+        self.assertIn("ask the user", meta)
+
+    def test_commit_failure_keeps_patches_in_history(self):
+        self.setup_project()
+        hook = self.repo / ".git" / "hooks" / "pre-commit"
+        hook.write_text("#!/bin/sh\nexit 1\n")
+        hook.chmod(0o755)
+        self.save_t1_and_apply()
+        r = self.tool("done", answers=["y", "y"])
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertIn("git commit FAILED", r.stdout)
+        self.assertTrue((self.repo / "AI_CONTEXT" / "history" / "T1-T1" / "patches" / "T1.patch").exists())
+        self.assertFalse((self.repo / "AI_CONTEXT" / "patches" / "T1.patch").exists())
+
+    def test_status_shows_plan_and_waves(self):
+        self.setup_project()
+        self.save_t1_and_apply()
+        r = self.tool("status")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertIn("Plan:", r.stdout)
+        self.assertIn("T1 change app", r.stdout)
+        self.assertIn("applied", r.stdout)
+        r = self.tool("done", answers=["y", "y"])
+        self.assertEqual(r.returncode, 0, r.stdout)
+        r = self.tool("status")
+        self.assertIn("Archived waves: 1", r.stdout)
+        self.assertIn("No active plan", r.stdout)
+
+    def test_readme_and_usage_cover_new_rules(self):
+        readme = (TEMPLATE / "AI_CONTEXT" / "README.md").read_text(encoding="utf-8")
+        self.assertIn("rename from/to", readme)
+        self.assertIn("symlinks", readme)
+        usage = (TEMPLATE / "AI_CONTEXT" / "USAGE.md").read_text(encoding="utf-8")
+        self.assertIn("python AI_CONTEXT/ai.py status", usage)
+        self.assertIn("history/<wave>/patches/", usage)
+        self.assertIn("non-regular file modes", usage)
 
     # ---- prompt rule changes -----------------------------------------------------
 
@@ -534,6 +640,78 @@ class WaveTest(unittest.TestCase):
         self.assertIn("stopping at the first failure", start)
         plan = (TEMPLATE / "AI_CONTEXT" / "prompts" / "plan.md").read_text(encoding="utf-8")
         self.assertIn("No pipes, redirects, `&&`, `;` or `$`", plan)
+
+    def test_project_own_tools_dir_is_visible_and_changeable(self):
+        self.write("tools/build.py", "print('x')\n")
+        r = self.tool("index")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("tools/build.py", self.read("AI_CONTEXT/INDEX.md"))
+        self.assertNotIn("\nAI_CONTEXT/", self.read("AI_CONTEXT/INDEX.md"))
+
+    def test_project_own_root_ai_py_is_indexed(self):
+        self.write("ai.py", "print('project file')\n")
+        r = self.tool("index")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("\nai.py |", self.read("AI_CONTEXT/INDEX.md"))
+
+    def test_packs_live_inside_ai_context(self):
+        self.write("src/app.py", "print(1)\n")
+        r = self.tool("next")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue((self.repo / "AI_CONTEXT" / "_packs" / "start-1.zip").is_file())
+        self.assertFalse((self.repo / "_packs").exists())
+        st = self.git("status", "--porcelain", "--untracked-files=all").stdout
+        self.assertNotIn("_packs", st)
+
+    def test_summarize_name_is_unique_per_run(self):
+        self.write("src/app.py", "print(1)\n")
+        self.write("AI_CONTEXT/summaries/T0-s1.txt", "src/app.py | x\n")
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("ai_repo", self.repo / "AI_CONTEXT" / "ai.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        self.assertEqual(mod.summarize_name(), "AI_CONTEXT/summaries/T0-s2.txt")
+
+
+class UnitTest(unittest.TestCase):
+    """Pure-function tests of ai.py (no repository needed)."""
+
+    @classmethod
+    def setUpClass(cls):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("ai_under_test", TEMPLATE / "AI_CONTEXT" / "ai.py")
+        cls.ai = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cls.ai)
+
+    def test_hard_denied_is_case_insensitive_and_scoped(self):
+        d = self.ai.hard_denied
+        for p in ("AI_CONTEXT/ai.py", "AI_CONTEXT/Test_AI.py", "ai_context/Ai.py", "AI_context/PROMPTS/fix.md",
+                  ".gitignore", "sub/.gitignore", ".github/workflows/ci.yml", ".GIT/config", "a/.gitattributes"):
+            self.assertTrue(d(p), p)
+        for p in ("tools/own_script.py", "ai.py", "Ai.py", "src/ai.py", "docs/.gitkeep", "AI_CONTEXT/summaries/T1.txt",
+                  "AI_CONTEXT/PROJECT.md", "src/app.py"):
+            self.assertFalse(d(p), p)
+
+    def test_plan_keeps_task_with_hash_line_inside_do(self):
+        ai = self.ai
+        tmp = Path(tempfile.mkdtemp(prefix="ai-plan-"))
+        try:
+            plan = tmp / "TASKS.md"
+            plan.write_text("# Wave 1\n\n## T1 Demo\nFiles: app.py\nRead: -\nDo: add a function.\n"
+                            "# comment line inside Do\n## not a task heading\nCheck: python app.py\n\n"
+                            "## Backlog\n- x\n", encoding="utf-8")
+            old = ai.TASKS
+            ai.TASKS = plan
+            try:
+                items, backlog = ai.read_plan()
+            finally:
+                ai.TASKS = old
+            self.assertEqual(len(items), 1)
+            self.assertEqual(items[0]["check"], "python app.py")
+            self.assertIn("comment line inside Do", items[0]["text"])
+            self.assertTrue(backlog.startswith("## Backlog"))
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
 
 
 if __name__ == "__main__":

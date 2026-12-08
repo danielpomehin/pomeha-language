@@ -1,2 +1,0 @@
-docs/syntax.md | Language spec pomeha v0.3: design rules, lexical syntax, types including struct (4.6) and union (4.7), bindings, expressions, section 13 record.
-AI_CONTEXT/summaries/T23.txt | Task T23 summary lines: syntax.md v0.3 union specification patch.
