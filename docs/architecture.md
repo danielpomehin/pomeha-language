@@ -1,4 +1,4 @@
-Status: locked v0.1 (2026-12-05)
+Status: locked v0.1 (2026-12-05); sections 2-4 brought in line with the implemented src/ layout (2026-12-08)
 
 # pomeha compiler architecture
 
@@ -34,38 +34,32 @@ Rules:
 
 ## 2. src/ module layout
 
-Rule: exactly one C file per pipeline stage; shared declarations in headers; the small non-stage helpers (entry, diagnostics, input, targets) each get their own file.
+Rule: one C file per pipeline stage; shared declarations in headers. The layout below is what exists in src/ today (status: implemented through v0.4). The first design planned separate diag, source, common and target modules; they were folded into the files named in the notes, and the self-hosting split in docs/selfhosting.md §4 still lists them as the future pomeha module boundaries.
 
 | File | Responsibility |
 | --- | --- |
-| src/main.c | entry point: parses the explicit CLI (`--target NAME`, input paths, `-o PATH`; all required, no defaults), runs the stages in order, sets the exit code |
-| src/common.h | shared constants: stage ids, exit codes, target names, fixed-width integer typedefs |
-| src/diag.h | diagnostic interface: the only way any stage reports failure |
-| src/diag.c | diagnostic implementation: single format, stderr, fail-fast abort |
-| src/source.h | interface of the loaded input: file name, bytes, length |
-| src/source.c | reads the whole `.pomeha` file into one buffer; the compiler's only input contact point |
-| src/lexer.h | lexer interface consumed by the parser; token structures are defined here with syntax v0.1 |
+| src/main.c | entry point and the CLI: `--dump-ast FILE`, `--target uefi\|linux FILE -o PATH` (all required, no defaults); reads the input, runs the stages in order, prints the one diagnostic, writes the image, sets the exit code |
+| src/lexer.h | lexer interface and token structures; also the fixed-width integer typedefs (`u8 u16 u32 u64`) |
 | src/lexer.c | stage 1: bytes -> token stream; owns line/column tracking |
-| src/parser.h | parser interface consumed by semantic; will expose the AST types once src/ast.h exists |
+| src/parser.h | AST node types (docs/ast.md), the `Arena`, the parser interface, and the depth limits `PARSER_MAX_NEST` / `PARSER_MAX_CHAIN` |
 | src/parser.c | stage 2: token stream -> syntax tree; structural validation only |
-| src/semantic.h | semantic interface consumed by codegen |
-| src/semantic.c | stage 3: validation plus the facts codegen needs; checks only, never rewrites, never infers |
-| src/codegen.h | codegen interface: checked program + Target -> machine code buffer |
+| src/sema.h | semantic interface consumed by codegen |
+| src/sema.c | stage 3: validation plus the facts codegen needs; checks only, never rewrites, never infers |
+| src/codegen.h | stage 4 interface: checked program + Target -> machine code buffer; also the `Target` descriptor type (section 4) and the writer interfaces |
 | src/codegen.c | stage 4: all x86_64 instruction selection and encoding; target-agnostic by construction |
-| src/target.h | the Target descriptor: ABI facts plus container writer interface (section 4) |
-| src/target.c | registry: target name -> descriptor; the only file that knows both target files exist |
-| src/target_uefi.c | UEFI x86_64: descriptor values + PE32+ image writer + UEFI startup contract |
-| src/target_linux.c | Linux x86_64: descriptor values + ELF64 writer + raw-syscall startup contract |
+| src/pe.c | UEFI x86_64: the `target_uefi` descriptor, PE32+ image writer, the `.reloc` section, UEFI startup contract |
+| src/elf.c | Linux x86_64: the `target_linux` descriptor, ELF64 image writer, raw-syscall startup contract |
 
 Notes:
 
-- `src/ast.h` does not exist yet. It is added when the AST is designed (next design task; the syntax v0.1 lock unblocks it). No file above may depend on its contents; until then parser.h exposes only the parse entry point.
-- Token structures are syntax v0.1 material too and land in lexer.h; nothing else in the layout changes when they are defined.
-- Host contact is confined to four files: source.c (read input), target_uefi.c / target_linux.c (write output), diag.c (stderr), main.c (process exit). The compiler sources call no C library and no third-party code; the exact OS-level mechanism inside these files is fixed at implementation time and cannot leak into the pipeline or the targets.
+- Where the original design differs: `src/common.h` (typedefs and `Arena`) lives in lexer.h and parser.h; `src/diag.*` is replaced by each stage's single sticky first error (`err_msg`, `err_line`, `err_col`) printed by main.c (section 3); `src/source.*` is the file read in main.c; `src/target.*` is the `Target` type in codegen.h and `target_uefi.c` / `target_linux.c` are pe.c and elf.c (descriptor and writer together); the choice by name is the `--target` dispatch in main.c; `src/semantic.*` is named sema.*; the AST types are in parser.h, there is no ast.h.
+- Host contact is confined to main.c (read input, write output, stderr, process exit). The stage sources call no C library function with an effect on the host; they use `<stdint.h>`/`<stddef.h>` types and plain memory operations on static buffers. The writers serialize in memory only.
+- Capacities are static and explicit (docs/ast.md §10): arenas and tables are fixed-size, and exhausting one is a diagnostic, never a silent limit. Tree depth is bounded by the parser (128 nested constructs, 128 links per operator chain) so the recursive stages 3 and 4 cannot overflow the host stack.
+- Per-stage tests: tests/test_lexer.c, test_parser.c, test_parser_union.c, test_sema.c, test_codegen.c, test_elf.c, test_pe.c (docs/testing.md).
 
 ## 3. Error reporting
 
-- One funnel: every failure in every stage is reported through diag.h. Stages never print anything themselves.
+- One funnel: every stage records its one first error (message and position) and stops; main.c is the only place that prints it. Stages never print anything themselves.
 - Format on stderr: `<file>:<line>:<col>: error: <message>`. Failures without a source location (CLI usage, IO) use the same funnel with the location omitted.
 - Fail fast: the first diagnostic aborts the compiler immediately with exit code 1. One failed run produces exactly one diagnostic.
 - No recovery of any kind: no warnings, no notes, no hints, no retries, no defaults, no assumptions, no best-effort modes. A stage never corrects or guesses input on behalf of the user; if the compiler cannot proceed with certainty, that is an error.
@@ -76,7 +70,7 @@ Notes:
 
 Goal: the same codegen serves the two targets, stated identically in the design docs: first target UEFI x86_64 (PE32+), second Linux x86_64 (ELF64).
 
-Design: codegen.c owns all x86_64 instruction selection and encoding and never branches on the active target. It reads ABI facts from a const Target descriptor (src/target.h) and calls that descriptor's container writers. Adding a target means adding one descriptor plus one container writer file; codegen.c and every other stage stay unchanged.
+Design: codegen.c owns all x86_64 instruction selection and encoding and never branches on the active target. It reads ABI facts from a const Target descriptor (codegen.h) and calls that descriptor's container writers. Adding a target means adding one descriptor plus one container writer file; codegen.c and every other stage stay unchanged.
 
 Descriptor contents:
 
@@ -94,11 +88,11 @@ Descriptor contents:
 
 Rules:
 
-- target.c holds the two descriptors and `target_by_name()`; no other file references both target files.
+- pe.c and elf.c each hold one descriptor and one writer and never reference each other; only main.c knows both (the `--target` dispatch).
 - There is no default target: a run without an explicit `--target` is an error (explicitness over convenience).
 - RSP is managed by prologue/epilogue only. SIMD/XMM handling is not decided here; it will be carried in the descriptor the same way once needed.
 - Each target owns its startup contract; the entry sequence it requires is emitted from the descriptor, not hardcoded in codegen.c.
-- Machine code lives in per-section growable byte buffers in codegen.c; the container writers turn the sections into PE or ELF images. The byte-level container layout is decided in docs/backend.md (§6, §7) and implemented inside the target files.
+- Machine code lives in per-section growable byte buffers in codegen.c; the container writers turn the sections into PE or ELF images. The byte-level container layout is decided in docs/backend.md (§6, §7) and implemented in pe.c and elf.c.
 
 ## 5. Self-hosting path (note only)
 

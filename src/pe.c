@@ -1,8 +1,7 @@
 /* pe.c — PE32+ image writer for the UEFI target: layout, the one fixup
    patch pass, and serialization (docs/backend.md §2 steps 2–4, §6.1).
-   This file also holds the UEFI descriptor values; per the deviation note
-   in codegen.h it plays the role architecture.md §2 assigns to
-   src/target_uefi.c (descriptor + PE32+ writer + entry contract).
+   This file also holds the UEFI descriptor `target_uefi` (architecture.md §2:
+   descriptor and writer together; main.c picks one by --target).
    Writes nothing to disk: main.c owns the file IO around the image. */
 
 #include "codegen.h"
@@ -46,6 +45,32 @@ static void w64(u8 *p, u64 v)
     for (i = 0; i < 8; i++) p[i] = (u8)(v >> (8 * i));
 }
 
+/* heapsort of the DIR64 sites: base-relocation blocks need ascending RVAs
+   (no C library in the compiler sources, architecture.md §2) */
+static void sites_sift(u32 *a, u32 root, u32 n)
+{
+    for (;;) {
+        u32 child = 2 * root + 1, t;
+        if (child >= n) return;
+        if (child + 1 < n && a[child + 1] > a[child]) child++;
+        if (a[root] >= a[child]) return;
+        t = a[root]; a[root] = a[child]; a[child] = t;
+        root = child;
+    }
+}
+
+static void sites_sort(u32 *a, u32 n)
+{
+    u32 i, t;
+    if (n < 2) return;
+    for (i = n / 2; i-- > 0; )
+        sites_sift(a, i, n);
+    for (i = n - 1; i > 0; i--) {
+        t = a[0]; a[0] = a[i]; a[i] = t;
+        sites_sift(a, 0, i);
+    }
+}
+
 /* one base-relocation block per occupied 4-KB page (backend.md §6.1);
    entries are 2 bytes: type 10 (DIR64) in the high 4 bits, page offset in
    the low 12; blocks are 4-byte aligned. Returns 0 or 1 on overflow. */
@@ -79,7 +104,7 @@ static int reloc_build(u8 *buf, u32 cap, const u32 *sites, u32 n, u32 *reloc_siz
 int pe_write(Codegen *cg, u8 **image, u64 *size, const char **err_msg)
 {
     u32 rva[SEC_COUNT + 1], raw[SEC_COUNT + 1], rawsz[SEC_COUNT + 1];
-    u32 nsec = SEC_COUNT, has_reloc = 0, nabs = 0, reloc_size = 0;
+    u32 nsec = SEC_COUNT, has_reloc = 0, nabs = 0, nsites = 0, reloc_size = 0;
     u32 i, cursor, sizeof_image, end_rva;
     u8 *img = pe_image_mem;
 
@@ -90,6 +115,10 @@ int pe_write(Codegen *cg, u8 **image, u64 *size, const char **err_msg)
     /* the .reloc section exists exactly when ABS64 fixups exist (§6.1) */
     for (i = 0; i < cg->nfixups; i++)
         if (cg->fixups[i].kind == FX_ABS64) nabs++;
+    if (nabs > PE_SITE_CAP) {
+        if (err_msg) *err_msg = "too many relocations";
+        return 1;
+    }
     if (nabs) {
         has_reloc = 1;
         nsec = SEC_COUNT + 1;
@@ -122,7 +151,6 @@ int pe_write(Codegen *cg, u8 **image, u64 *size, const char **err_msg)
     }
     raw[SEC_COUNT] = cursor;
     rawsz[SEC_COUNT] = 0;                    /* backpatched after reloc_build */
-    if (has_reloc) cursor += pe_align(0, PE_FILE_ALIGN);   /* set below */
 
     if ((u64)cursor > PE_IMAGE_BYTES) {
         if (err_msg) *err_msg = "image too large";
@@ -144,6 +172,7 @@ int pe_write(Codegen *cg, u8 **image, u64 *size, const char **err_msg)
     }
 
     /* ---- the one fixup patch pass (backend.md §3.3) ---- */
+    nsites = 0;   /* nabs above only decided whether .reloc exists */
     for (i = 0; i < cg->nfixups; i++) {
         Fixup *f = &cg->fixups[i];
         u32 site_rva, target_rva;
@@ -157,8 +186,7 @@ int pe_write(Codegen *cg, u8 **image, u64 *size, const char **err_msg)
         target_rva = rva[cg->labels[f->label].sec] + cg->labels[f->label].off;
         at = img + raw[f->sec] + f->off;
         if (f->kind == FX_ABS64) {
-            if (nabs < PE_SITE_CAP)
-                pe_site_mem[nabs++] = site_rva;
+            pe_site_mem[nsites++] = site_rva;   /* nsites <= nabs <= cap */
             w64(at, (u64)PE_IMAGE_BASE + target_rva + f->addend);
         } else if (f->kind == FX_REL32_RIP) {
             value = (u64)target_rva + f->addend - ((u64)site_rva + 4);
@@ -171,8 +199,9 @@ int pe_write(Codegen *cg, u8 **image, u64 *size, const char **err_msg)
 
     /* ---- base relocations for the ABS64 slots ---- */
     if (has_reloc) {
+        sites_sort(pe_site_mem, nsites);
         if (reloc_build(img + raw[SEC_COUNT], PE_IMAGE_BYTES - raw[SEC_COUNT],
-                        pe_site_mem, nabs, &reloc_size)) {
+                        pe_site_mem, nsites, &reloc_size)) {
             if (err_msg) *err_msg = "relocation table too large";
             return 1;
         }

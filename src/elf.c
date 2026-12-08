@@ -1,8 +1,7 @@
 /* elf.c — ELF64 SysV image writer for the Linux target: layout, the one
    fixup patch pass, and serialization (docs/backend.md §2 steps 2–4, §7.1).
-   This file also holds the Linux descriptor values; per the deviation note
-   in codegen.h it plays the role architecture.md §2 assigns to
-   src/target_linux.c (descriptor + ELF64 writer + entry contract).
+   This file also holds the Linux descriptor `target_linux` (architecture.md §2:
+   descriptor and writer together; main.c picks one by --target).
    Writes nothing to disk: main.c owns the file IO around the image. */
 
 #include "codegen.h"

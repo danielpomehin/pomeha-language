@@ -1,16 +1,13 @@
-Make codegen consume sema's recorded layout facts (sema.h rows) instead of recomputing layout in stage 4, after the composite-alignment rule settles, and record the choice in docs/backend.md.
-Decide and document the evaluation order of assignment-target address computation vs the right side in syntax.md §8.3, and make ST_ASSIGN emission follow it.
-Remove cg_union_field or make the EX_FIELD path actually route through it, so codegen.h's union contract matches one implementation.
+Unit tests in tests/test_codegen.c with byte patterns for stack-argument placement (outgoing area at the frame bottom, callee read at frame + stack_arg_base) on both targets, and for the composite-field alignment rule (docs/syntax.md 4.6/4.7); today they are covered only by the runnable corpus a4_call_args and a6_composite_align on Linux.
+Extend tests/uefi_main.pomeha with a call of 5+ arguments (UEFI has only 4 register arguments) and a composite-alignment case, checked through pmemsave; tools/uefi_check.sh needs QEMU+OVMF and was not run when the stack-argument fix landed (UEFI output was only compiled).
+Make codegen consume sema's recorded layout facts (sema.h rows) instead of recomputing layout in stage 4 (cg_member_layout and ty_of_ast keep two copies of the struct rule), and record the choice in docs/backend.md.
+Decide and document the evaluation order of assignment-target address computation vs the right side in syntax.md 8.3, and make ST_ASSIGN emission follow it.
 Add an overflow/limit check to ty_of_ast's struct offset accumulation and the union size cast so oversized composites fail fast instead of wrapping u32 offsets.
-parser.c: add an explicit nesting-depth limit in Parser state (parens, prefix operators, lvalue deref chains, array types) that fails with a diagnostic instead of segfaulting.
-parser.c parse_fn_decl: reject a trailing comma in the parameter list exactly like call args, array literals and field lists do.
-parser.c parse_program: update the dispatch error to "'fn', 'let', 'struct' or 'union'" — union is accepted since v0.3.
-sema.c/parser.c: replace linear name lookups and per-list token rescans with sorted or hashed tables and precomputed ranges to remove O(n²) compile-time growth.
+sema.c/parser.c: replace linear name lookups and per-list token rescans (count_list, count_stmts rescan nested ranges) with sorted or hashed tables and precomputed ranges to remove O(n^2) compile-time growth on large inputs.
 Generate tests/selfhost/reference/ stderr texts and images from the C compiler over the full corpus so the promised stderr/image byte-compare exists for all corpus programs.
-Add deep-nesting tests (deeply nested parens, literals and blocks) for parser and sema, and confirm or add a recursion depth cap that reports a clean error.
-Update the header comments of tests/test_parser.c and tests/test_sema.c from 'syntax.md v0.1' to v0.4 to match their contents and INDEX.md.
-Unit tests in tests/test_codegen.c for the fold fit diagnostic and the composite-field alignment rule once T51/T55 land.
 Harden the test harnesses: bounds-check the static node pools in test_codegen.c and test_elf.c and make soff/pos_of fail an assertion instead of returning offset 0 or dereferencing a NULL strstr result.
+Clean the 33 -Wconversion warnings in codegen.c (signedness and width conversions) and add -Wconversion to build.sh once clean.
+Add a --dump-ast regression for very deep type texts (print_type is bounded now; no test pins it) and a sanitizer run (ASan+UBSan) of build.sh test to tools/check.sh.
 PROJECT.md: record the sanctioned host-driver exception for main.c (file IO and formatting until source.c/diag.c land) and record the v1.0.0 release milestone in goals as an explicit user milestone.
 Add a post-self-hosting design task for UEFI-side runtime facilities (console output, memory services via the system table) so the first target has a path to the PROJECT.md end goal.
 A4 syscall: syntax v0.5 spec in docs/syntax.md, then C implementation, unit tests, corpus; Linux-only lowering per selfhosting.md section 2.

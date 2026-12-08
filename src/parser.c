@@ -109,6 +109,26 @@ static void err_at_cur(Parser *ps, const char *msg)
     set_err(ps, s.line, s.col, msg);
 }
 
+/* Depth limits (parser.h PARSER_MAX_NEST / PARSER_MAX_CHAIN). */
+static int nest_enter(Parser *ps)
+{
+    if (ps->nest >= PARSER_MAX_NEST) {
+        err_at_cur(ps, "nesting too deep (limit 128)");
+        return 0;
+    }
+    ps->nest++;
+    return 1;
+}
+
+static int chain_step(Parser *ps, u32 *chain)
+{
+    if (++*chain > PARSER_MAX_CHAIN) {
+        err_at_cur(ps, "expression chain too long (limit 128)");
+        return 0;
+    }
+    return 1;
+}
+
 /* "expected <what>, found <token>" at the current token. */
 static void err_expected(Parser *ps, const char *what)
 {
@@ -320,7 +340,7 @@ static u32 count_stmts(Parser *ps, u32 brace_idx)
         } else if (k == TK_LBRACE) {
             brd++;
         } else if (k == TK_RBRACE) {
-            if (brd == 0)
+            if (brd == 1)
                 break;   /* the block's own closing brace */
             brd--;
         }
@@ -379,7 +399,10 @@ static Type *parse_type(Parser *ps)
     Type *body;
 
     while (cur_kind(ps) == TK_STAR) {   /* type = { "*" } type_body */
-        stars++;
+        if (++stars > PARSER_MAX_NEST) {
+            err_at_cur(ps, "nesting too deep (limit 128)");
+            return NULL;
+        }
         adv(ps);
     }
 
@@ -413,7 +436,10 @@ static Type *parse_type(Parser *ps)
         adv(ps);
         if (!expect(ps, TK_RBRACKET, "']'"))
             return NULL;
+        if (!nest_enter(ps))
+            return NULL;
         elem = parse_type(ps);
+        ps->nest--;
         if (ps->err)
             return NULL;
         body = type_alloc(ps);
@@ -494,6 +520,7 @@ static void parse_binary_level(Parser *ps, Expr *out,
                                void (*next)(Parser *, Expr *))
 {
     u32 i;
+    u32 chain = 0;
     next(ps, out);
     if (ps->err)
         return;
@@ -508,6 +535,8 @@ static void parse_binary_level(Parser *ps, Expr *out,
             }
         }
         if (op == 0xFF)
+            return;
+        if (!chain_step(ps, &chain))
             return;
         adv(ps);
         rhs = expr_alloc(ps);
@@ -529,7 +558,10 @@ static void parse_binary_level(Parser *ps, Expr *out,
 /* expression = bitwise_or: the top of the ladder (docs/syntax.md §12.2). */
 static void parse_expression(Parser *ps, Expr *out)
 {
+    if (!nest_enter(ps))
+        return;
     parse_bitwise_or(ps, out);
+    ps->nest--;
 }
 
 static void parse_bitwise_or(Parser *ps, Expr *out)
@@ -592,12 +624,15 @@ static void parse_multiplicative(Parser *ps, Expr *out)
    looser than prefix unary (docs/syntax.md §8.1); chains left. */
 static void parse_cast(Parser *ps, Expr *out)
 {
+    u32 chain = 0;
     parse_unary(ps, out);
     if (ps->err)
         return;
     while (cur_kind(ps) == TK_AS) {
         Type *ty;
         Expr *operand;
+        if (!chain_step(ps, &chain))
+            return;
         adv(ps);
         ty = parse_type(ps);
         if (ps->err)
@@ -635,7 +670,10 @@ static void parse_unary(Parser *ps, Expr *out)
     operand = expr_alloc(ps);
     if (!operand)
         return;
+    if (!nest_enter(ps))
+        return;
     parse_unary(ps, operand);
+    ps->nest--;
     if (ps->err)
         return;
     expr_fill(out, (u8)EX_UNARY, op, 0, op_tok->span);
@@ -649,11 +687,15 @@ static void parse_unary(Parser *ps, Expr *out)
    (the same START rule as EX_INDEX, docs/ast.md §2). */
 static void parse_postfix(Parser *ps, Expr *out)
 {
+    u32 chain = 0;
     parse_primary(ps, out);
     if (ps->err)
         return;
     for (;;) {
         u8 k = cur_kind(ps);
+        if ((k == TK_LBRACKET || k == TK_DOT || k == TK_LPAREN) &&
+            !chain_step(ps, &chain))
+            return;
         if (k == TK_LBRACKET) {
             Expr *index;
             Expr *base;
@@ -963,6 +1005,7 @@ static void parse_size_of(Parser *ps, Expr *out)
    node. Field targets assign the FIELD, never the whole struct or union. */
 static void parse_lvalue(Parser *ps, Expr *out)
 {
+    u32 chain = 0;
     if (cur_kind(ps) == TK_STAR) {
         Token *op_tok = cur_tok(ps);
         Expr *operand;
@@ -970,7 +1013,10 @@ static void parse_lvalue(Parser *ps, Expr *out)
         operand = expr_alloc(ps);
         if (!operand)
             return;
+        if (!nest_enter(ps))
+            return;
         parse_lvalue(ps, operand);
+        ps->nest--;
         if (ps->err)
             return;
         expr_fill(out, (u8)EX_UNARY, (u8)U_DEREF, 0, op_tok->span);
@@ -985,7 +1031,10 @@ static void parse_lvalue(Parser *ps, Expr *out)
         adv(ps);
     } else if (cur_kind(ps) == TK_LPAREN) {
         adv(ps);
+        if (!nest_enter(ps))
+            return;
         parse_lvalue(ps, out);
+        ps->nest--;
         if (ps->err)
             return;
         if (!expect(ps, TK_RPAREN, "')'"))
@@ -997,6 +1046,9 @@ static void parse_lvalue(Parser *ps, Expr *out)
 
     for (;;) {
         u8 k = cur_kind(ps);
+        if ((k == TK_LBRACKET || k == TK_DOT || k == TK_LPAREN) &&
+            !chain_step(ps, &chain))
+            return;
         if (k == TK_LBRACKET) {
             Expr *index;
             Expr *base;
@@ -1111,7 +1163,7 @@ static void parse_statement(Parser *ps, Stmt *out);
 
 /* block = "{" { statement } "}": the statement list is one arena bump,
    sized by count_stmts over the block's token range. */
-static Block *parse_block(Parser *ps)
+static Block *parse_block_body(Parser *ps)
 {
     u32 lb = ps->pos;
     u32 n;
@@ -1152,6 +1204,16 @@ static Block *parse_block(Parser *ps)
     if (!expect(ps, TK_RBRACE, "'}'"))
         return NULL;
     b->nstmts = i;
+    return b;
+}
+
+static Block *parse_block(Parser *ps)
+{
+    Block *b;
+    if (!nest_enter(ps))
+        return NULL;
+    b = parse_block_body(ps);
+    ps->nest--;
     return b;
 }
 
@@ -1420,10 +1482,15 @@ static void parse_fn_decl(Parser *ps, Decl *d)
             if (ps->err)
                 return;
             i++;
-            if (cur_kind(ps) == TK_COMMA)
+            if (cur_kind(ps) == TK_COMMA) {
                 adv(ps);
-            else
+                if (cur_kind(ps) == TK_RPAREN) {   /* no trailing comma */
+                    err_expected(ps, "identifier");
+                    return;
+                }
+            } else {
                 break;
+            }
         }
         if (ps->err)
             return;
@@ -1578,7 +1645,7 @@ static void parse_program(Parser *ps)
     while (!ps->err && cur_kind(ps) != TK_EOF) {
         /* The count guard sits inside the branches: only the
            fn/let/struct/union paths write decls[i], so any other token
-           reaches the dispatch error ("expected 'fn', 'let' or 'struct'")
+           reaches the dispatch error ("expected 'fn', 'let', 'struct' or 'union'")
            instead of a count mismatch. */
         if (cur_kind(ps) == TK_FN) {
             if (i == n) {
@@ -1617,7 +1684,7 @@ static void parse_program(Parser *ps)
                 return;
             i++;
         } else {
-            err_expected(ps, "'fn', 'let' or 'struct'");
+            err_expected(ps, "'fn', 'let', 'struct' or 'union'");
             return;
         }
     }
@@ -1634,6 +1701,7 @@ void parser_init(Parser *ps, u32 file, const u8 *src, u32 len)
     ps->toks = NULL;
     ps->ntoks = 0;
     ps->pos = 0;
+    ps->nest = 0;
     ps->prog = NULL;
     ps->err = 0;
     ps->err_line = 0;

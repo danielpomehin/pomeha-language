@@ -16,10 +16,10 @@ A minimal, fully explicit systems programming language for x86_64 bare metal —
 4. AI-assisted development — simple, predictable, token-efficient
 5. Minimal core — nothing enters the language unless its absence hurts performance
 
-## Language at a glance (v0.1)
+## Language at a glance (v0.4)
 
-- 12 keywords, 9 primitive types: `bool`, `i8 i16 i32 i64`, `u8 u16 u32 u64`
-- Raw pointers `*T` and fixed-size arrays `[N]T`; no floats, strings, structs or generics
+- 14 keywords, 9 primitive types: `bool`, `i8 i16 i32 i64`, `u8 u16 u32 u64`
+- Raw pointers `*T`, fixed-size arrays `[N]T`, `struct` records, untagged `union`s and the compile-time `size_of(T)`; composites are storage (no whole-composite copy, pass, or return); no floats, strings, enums or generics
 - Everything explicit: mandatory type annotations and initializers, explicit `as` casts, explicit `*` and `&`, `bool` conditions, explicit `return`
 - No implicit conversions, no truthiness, no short-circuit (`&` `|` `^` on bool are eager; `==` `!=` on bool compare raw bytes), no shadowing, no overloading, no inference for typed values
 - Control flow only via `if` / `while` / `break` / `continue` / `return`; braces always mandatory
@@ -82,9 +82,11 @@ CLI (every argument required, no defaults):
 
 ## Testing
 
-- Unit: one small C test executable per compiler module, explicit assertions, no frameworks — `tests/test_lexer.c`, `test_parser.c`, `test_sema.c`, `test_codegen.c`, `test_elf.c`; `./build.sh test` compiles and runs them.
+- Unit: one small C test executable per compiler module, explicit assertions, no frameworks — `tests/test_<module>.c` for lexer, parser, parser_union, sema, codegen, elf and pe; `./build.sh test` compiles and runs them.
+- Corpus: `tools/corpus_check.sh` compiles every runnable program in `tests/selfhost/corpus/a[2-9]_*.pomeha` (unions, `size_of`, calls with stack arguments, wide constants, composite alignment), runs it on Linux and requires exit code 0; the same sources are compiled for UEFI.
+- All together: `sh tools/check.sh`.
 - Integration (UEFI): `tools/uefi_check.sh` compiles a sample, boots the image in QEMU with OVMF and reads the sample's fixed result address back with the QEMU monitor (`pmemsave`); the serial log is for diagnosis only.
-- Integration (Linux): `tools/linux_check.sh` compiles a sample, runs the produced ELF64 natively and requires the expected exit code (42); v0.1 has no output facilities.
+- Integration (Linux): `tools/linux_check.sh` compiles a sample, runs the produced ELF64 natively and requires the expected exit code (42); the language has no output facilities.
 
 QEMU and OVMF are test-only infrastructure and never enter any shipped artifact. Details: [docs/testing.md](docs/testing.md).
 
@@ -93,15 +95,15 @@ QEMU and OVMF are test-only infrastructure and never enter any shipped artifact.
 ```
 docs/         syntax.md, architecture.md, backend.md, testing.md, selfhosting.md
 src/          compiler sources (C11): main.c, lexer.c/.h, parser.c/.h, sema.c/.h, codegen.c/.h, pe.c, elf.c
-tests/        test_lexer.c, test_parser.c, test_sema.c, test_codegen.c, test_elf.c; samples uefi_main.pomeha, linux_main.pomeha
+tests/        test_<module>.c unit tests (lexer, parser, parser_union, sema, codegen, elf, pe); samples uefi_main.pomeha, linux_main.pomeha; selfhost/corpus/ runnable programs
 tools/        check.sh, uefi_check.sh, linux_check.sh, corpus_check.sh
-AI_CONTEXT/   the whole AI workflow system in one folder: ai.py, prompts, USAGE.md, plus project context (PROJECT.md, INDEX.md, BACKLOG.md, LOG.md, TASKS.md, summaries, history)
+ai/           the whole AI workflow system in one folder: ai.py, prompts, USAGE.md, plus project context (PROJECT.md, INDEX.md, BACKLOG.md, LOG.md, TASKS.md, summaries, history)
 build.sh      build script
 ```
 
 ## AI-assisted workflow
 
-Development runs as a file-driven loop: `python AI_CONTEXT/ai.py next` packs the relevant context into `AI_CONTEXT/_packs/`, the AI returns a git patch, you apply it with `git apply --recount <path>`, run tests, commit, then `python AI_CONTEXT/ai.py done`. See [AI_CONTEXT/USAGE.md](AI_CONTEXT/USAGE.md).
+Development runs as a file-driven loop: `python ai/ai.py next` packs the relevant context into `ai/_packs/`, the AI returns a git patch, you apply it with `git apply --recount <path>`, run tests, commit, then `python ai/ai.py done`. See [ai/USAGE.md](ai/USAGE.md).
 
 ## Documentation
 

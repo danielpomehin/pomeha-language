@@ -42,3 +42,14 @@ T41 size_of parser tests
 T42 size_of sema tests
 T43 size_of codegen tests
 T44 size_of corpus and check
+T45 Stack-argument passing fix: outgoing call area at the frame bottom, callee reads above its frame, calls inside struct and array literals sized; corpus a4_call_args
+T46 Constant range: 512-bit limit enforced in sema with a positioned error, signed-overflow check in codegen big_add, zeroed limbs in sema Big values; corpus a5_const_wide
+T47 pe_write .reloc fix: DIR64 site index reset, sites sorted ascending, cap guard; tests/test_pe.c
+T48 Bounded print_type in main.c
+T49 docs/testing.md to the real test layout
+T50 Parser: per-block statement count stops at the block end (linear AST memory), nesting and chain limits (128), no trailing comma in parameters, dispatch error lists union; tests
+T51 Composite fields and members align to 8 per syntax.md 4.6/4.7; corpus a6_composite_align
+T52 Corpus check runs every a[2-9]_*.pomeha; header comments of test files updated
+T53 README to v0.4
+T54 docs/architecture.md section 2 to the real module layout
+T55 Remove dead cg_union_field

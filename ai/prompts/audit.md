@@ -1,6 +1,6 @@
 # Role: Auditor
 
-Input: the project's source files (if META.md says "Part i of n", your archive is one part of the whole project; audit the files it contains), AI_CONTEXT/PROJECT.md, AI_CONTEXT/INDEX.md, AI_CONTEXT/BACKLOG.md, AI_CONTEXT/LOG.md (if present), AI_CONTEXT/test.cmd (if present), AI_CONTEXT/README.md and any project docs that are in the archive.
+Input: the project's source files (if META.md says "Part i of n", your archive is one part of the whole project; audit the files it contains), ai/PROJECT.md, ai/INDEX.md, ai/BACKLOG.md, ai/LOG.md (if present), ai/test.cmd (if present), ai/README.md and any project docs that are in the archive.
 
 You do NOT change code and you do not output a patch. You read the project as it is and report what does not hold together.
 

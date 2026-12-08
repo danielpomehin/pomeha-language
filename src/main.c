@@ -106,18 +106,33 @@ static void indent(int depth)
         fputs("  ", stdout);
 }
 
+/* Largest type text: parser.h caps nesting at PARSER_MAX_NEST per construct,
+   so a type is at most 128 array levels of 22 characters plus 128 stars per
+   level; the buffer holds that, and every append is bounded anyway. */
+#define TYPE_BUF 32768u
+
+static void type_cat(char *buf, const char *s)
+{
+    size_t n = strlen(buf), k = strlen(s);
+    if (n + k + 1 > TYPE_BUF) {          /* explicit truncation, never an overrun */
+        if (n + 4 <= TYPE_BUF) strcpy(buf + n, "...");
+        return;
+    }
+    memcpy(buf + n, s, k + 1);
+}
+
 /* Type as written: u8, *u8, **u8, [4]u8, [2][3]u8, *[4]u8. */
 static void print_type(const Type *t, char *buf)
 {
     if (t->kind == TY_PRIM) {
-        strcat(buf, PRIM_NAME[t->prim]);
+        type_cat(buf, PRIM_NAME[t->prim]);
     } else if (t->kind == TY_PTR) {
-        strcat(buf, "*");
+        type_cat(buf, "*");
         print_type(t->u.inner, buf);
     } else {
-        char len[24];
-        sprintf(len, "[%llu]", (unsigned long long)t->u.arr.len);
-        strcat(buf, len);
+        char len[32];
+        snprintf(len, sizeof len, "[%llu]", (unsigned long long)t->u.arr.len);
+        type_cat(buf, len);
         print_type(t->u.arr.elem, buf);
     }
 }
@@ -139,7 +154,7 @@ static void dump_stmt(const Stmt *s, const u8 *src, int depth)
     indent(depth);
     switch (s->kind) {
     case ST_LET: {
-        char ty[128];
+        char ty[TYPE_BUF];
         ty[0] = 0;
         print_type(s->u.let.ty, ty);
         printf("let %s%.*s: %s @%u:%u\n", s->mut ? "mut " : "",
@@ -264,7 +279,7 @@ static void dump_expr(const Expr *e, const u8 *src, int depth)
         dump_expr(e->u.bin.rhs, src, depth + 1);
         return;
     case EX_CAST: {
-        char ty[128];
+        char ty[TYPE_BUF];
         ty[0] = 0;
         print_type(e->u.cast.ty, ty);
         printf("cast %s @%u:%u\n", ty, e->span.line, e->span.col);
@@ -279,7 +294,7 @@ static void dump_decl(const Decl *d, const u8 *src, int depth)
     indent(depth);
     if (d->kind == DE_FN) {
         u32 i;
-        char ty[128];
+        char ty[TYPE_BUF];
         printf("fn %.*s @%u:%u\n", (int)d->u.fn.name.len,
                name_of(d->u.fn.name, src), d->span.line, d->span.col);
         for (i = 0; i < d->u.fn.nparams; i++) {
@@ -301,7 +316,7 @@ static void dump_decl(const Decl *d, const u8 *src, int depth)
         printf("body\n");
         dump_block(d->u.fn.body, src, depth + 2);
     } else {
-        char ty[128];
+        char ty[TYPE_BUF];
         ty[0] = 0;
         print_type(d->u.let.ty, ty);
         printf("let %s%.*s: %s @%u:%u\n", d->mut ? "mut " : "",
