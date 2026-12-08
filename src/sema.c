@@ -346,11 +346,16 @@ static Big *big_new(Sema *sm, u32 limbs, Span sp)
         return NULL;
     }
     if (limbs > 0) {
+        u32 i;
         b->limbs = arena_alloc(&sm->arena, (u64)limbs * 4);
         if (b->limbs == NULL) {
             fail_static(sm, sp, "constant expression too large");
             return NULL;
         }
+        /* the arena is reused across runs and never cleared: every limb a
+           routine does not write must still read as 0 */
+        for (i = 0; i < limbs; i++)
+            b->limbs[i] = 0;
     } else {
         b->limbs = NULL;
     }
@@ -656,8 +661,7 @@ static Big *big_shl(Sema *sm, const Big *a, u64 cnt, Span sp)
             r->limbs[i + words] = lo | carry;
             carry = hi;
         }
-        if (carry)
-            r->limbs[a->n + (u32)words] = carry;
+        r->limbs[a->n + (u32)words] = carry;
     }
     r->n = mag_trim(r->limbs, (u32)newn64);
     r->sign = r->n ? a->sign : 0;
@@ -897,7 +901,7 @@ static const char *binop_name(u8 op)
 
 static int const_eval(Sema *sm, const Expr *e, CVal *out);
 
-static int const_eval(Sema *sm, const Expr *e, CVal *out)
+static int const_eval_raw(Sema *sm, const Expr *e, CVal *out)
 {
     Span sp = e->span;
     out->ty = NULL;
@@ -1056,6 +1060,23 @@ static int const_eval(Sema *sm, const Expr *e, CVal *out)
         fail_static(sm, sp, "not a constant expression");
         return 1;
     }
+}
+
+/* Every intermediate value of a constant expression must stay inside the
+   512-bit two's-complement range of stage 4's folder (codegen.c): the
+   host-side arithmetic here is unbounded, so the limit is enforced per node
+   and reported at the offending expression, never discovered later as a
+   position-less stage-4 failure (docs/syntax.md section 8.6). */
+static int const_eval(Sema *sm, const Expr *e, CVal *out)
+{
+    if (const_eval_raw(sm, e, out))
+        return 1;
+    if (!out->is_bool && out->v != NULL && out->v->n > 0 &&
+        mag_bits(out->v->limbs, out->v->n) >= 512) {
+        fail_static(sm, e->span, "constant expression exceeds 512 bits");
+        return 1;
+    }
+    return 0;
 }
 
 /* Give a constant its type in a position expecting `want` (NULL when the

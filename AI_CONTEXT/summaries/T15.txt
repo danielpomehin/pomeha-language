@@ -1,2 +1,0 @@
-src/main.c | Build mode takes --target uefi or linux: cmd_build gets Target plus writer, elf_write path added; usage and unknown-target error unchanged.
-tests/linux_main.pomeha | New Linux integration sample: main returns i32 40+2 computed at run time; expected exit code 42 in a comment.

@@ -1,2 +1,0 @@
-tools/ai.py | Helper CLI: next prepares AI archives for the current step, done archives a finished cycle, index rebuilds INDEX.md, check runs git apply --check.
-USAGE.md | Human-side workflow: run tools/ai.py next, upload the zips, save AI output to the printed paths, apply the patch, run done.

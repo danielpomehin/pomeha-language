@@ -1,7 +1,7 @@
 /* test_sema.c — host unit tests for the stage 3 semantic checks
    (docs/testing.md layer 1). Own main(), explicit assertions, no test
-   framework, C11 standard headers only, zero dependencies. Valid v0.1
-   programs produce no diagnostics; every error case asserts the span
+   framework, C11 standard headers only, zero dependencies. Valid
+   programs (syntax.md v0.4) produce no diagnostics; every error case asserts the span
    and the message of the first diagnostic; the sticky stop is asserted.
    The rule set is docs/syntax.md v0.1 §2–§11. */
 
@@ -541,6 +541,35 @@ static void test_const(void)
     err_at("let X: u64 = 18446744073709551616;\n"
            "fn main() -> i32 { return 0; }", "18446744073709551616",
            "literal does not fit u64", "const: literal above u64");
+    /* intermediates are exact up to the 512-bit two's-complement range of
+       stage 4's folder; the final fit decides, and anything beyond the
+       range is a positioned diagnostic, never a wrap or a stage-4 failure */
+    ok_src("let X: i64 = (1 << 500) + (1 << 500) - (1 << 501) + 5;\n"
+           "fn main() -> i32 { return 0; }",
+           "const: add/sub near 2^500 cancel exactly");
+    ok_src("let X: i64 = 0 - (1 << 500) - (1 << 500) + (1 << 501);\n"
+           "fn main() -> i32 { return 0; }",
+           "const: negative operands near -2^500 cancel exactly");
+    err_at("let X: i64 = (1 << 500) + (1 << 500);\n"
+           "fn main() -> i32 { return 0; }", "1 << 500) + (1 << 500)",
+           "constant does not fit i64", "const: huge sum is rejected, not wrapped");
+    err_at("let X: i64 = 0 - (1 << 509) - (1 << 509);\n"
+           "fn main() -> i32 { return 0; }", "0 - (1 << 509) - (1 << 509)",
+           "constant does not fit i64", "const: huge negative difference is rejected");
+    err_at("let X: i64 = (1 << 600) + (1 << 600) - (1 << 601) + 5;\n"
+           "fn main() -> i32 { return 0; }", "1 << 600",
+           "constant expression exceeds 512 bits",
+           "const: a 601-bit intermediate is rejected at its own expression");
+    err_at("let X: i64 = 0 - (1 << 510) - (1 << 510);\n"
+           "fn main() -> i32 { return 0; }", "0 - (1 << 510) - (1 << 510)",
+           "constant expression exceeds 512 bits",
+           "const: a sum reaching 2^511 in magnitude is rejected");
+    err_at("let X: i64 = 9223372036854775807 + 1;\n"
+           "fn main() -> i32 { return 0; }", "9223372036854775807 + 1",
+           "constant does not fit i64", "const: i64 maximum plus one");
+    err_at("let X: i64 = 0 - 9223372036854775808 - 1;\n"
+           "fn main() -> i32 { return 0; }", "0 - 9223372036854775808 - 1",
+           "constant does not fit i64", "const: i64 minimum minus one");
     ok_src("let N: i16 = ~7;\nfn main() -> i32 { return 0; }",
            "const: complement is negative");
     err_at("let X: u8 = ~0;\nfn main() -> i32 { return 0; }", "~0",

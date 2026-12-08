@@ -556,7 +556,7 @@ static void test_union_errors(void)
            "expected type, found 'union'",
            "union error: keyword is not a type name");
     err_at("union U { a: u8 } x", "x",
-           "expected 'fn', 'let' or 'struct', found identifier",
+           "expected 'fn', 'let', 'struct' or 'union', found identifier",
            "union error: stray token after a union");
 
     /* literals and access: the shared rules, on union-typed positions */

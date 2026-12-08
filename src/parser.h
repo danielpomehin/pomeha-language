@@ -189,6 +189,7 @@ typedef struct {
     Token *toks;
     u32 ntoks;
     u32 pos;           /* index of the current token; adv() never passes EOF */
+    u32 nest;          /* open recursion depth (expressions, types, blocks), capped by PARSER_MAX_NEST */
 
     /* output */
     Program *prog;     /* AST arena; valid until the next parser_init */
@@ -221,5 +222,13 @@ void parser_init(Parser *ps, u32 file, const u8 *src, u32 len);
    and message in the state and returns NULL; no recovery, and every later
    call returns NULL without side effects. */
 const Program *parser_run(Parser *ps);
+
+/* Explicit limits on tree depth, so that the recursive stages 3 and 4 never
+   overflow the host stack: at most PARSER_MAX_NEST nested constructs (parens,
+   prefix operators, array types, '*' in types, blocks, brackets) and at most
+   PARSER_MAX_CHAIN left-associative operators, casts or postfix suffixes in
+   one chain. Exceeding either is a parse error, never a crash. */
+#define PARSER_MAX_NEST  128u
+#define PARSER_MAX_CHAIN 128u
 
 #endif /* POMEHA_PARSER_H */

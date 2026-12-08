@@ -1,1 +1,0 @@
-src/main.c | cmd_dump_ast runs sema after parse; valid program dumps unchanged; sema error prints one span message, exits 1.

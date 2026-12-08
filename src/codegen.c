@@ -753,6 +753,17 @@ static const Decl *cg_named_decl(const Type *t)
     return NULL;
 }
 
+/* syntax.md §4.6/§4.7: a field or member of composite type (a struct, a
+   union, or an array of them) is placed at alignment 8, whatever the
+   composite's own alignment; its size and the stride of its elements stay
+   the composite's own. */
+static u32 cg_field_align(const Type *t, u32 natural)
+{
+    while (t->kind == TY_ARRAY)
+        t = t->u.arr.elem;
+    return (t->kind == TY_NAMED && natural < 8) ? 8 : natural;
+}
+
 /* size and alignment of one member type by the struct field rule; returns
    1 when the type cannot be laid out (unknown name, oversized array) */
 static int cg_member_layout(const Type *t, u64 *size, u32 *align, u32 depth)
@@ -805,6 +816,7 @@ static int cg_member_layout(const Type *t, u64 *size, u32 *align, u32 depth)
                 if (cg_member_layout(d->u.strct.fields[i].ty, &fs, &fa,
                                      depth + 1)) return 1;
                 if (fs == 0) return 1;
+                fa = cg_field_align(d->u.strct.fields[i].ty, fa);
                 off = (off + fa - 1) / fa * fa;
                 off += fs;
                 if (fa > ma) ma = fa;
@@ -830,6 +842,7 @@ u64 cg_union_size(const Decl *u)
         u64 fs;
         u32 fa;
         if (cg_member_layout(u->u.strct.fields[i].ty, &fs, &fa, 0)) return 0;
+        fa = cg_field_align(u->u.strct.fields[i].ty, fa);
         if (fs > max) max = fs;
         if (fa > maxa) maxa = fa;
     }
@@ -846,6 +859,7 @@ u32 cg_union_align(const Decl *u)
         u64 fs;
         u32 fa;
         if (cg_member_layout(u->u.strct.fields[i].ty, &fs, &fa, 0)) return 0;
+        fa = cg_field_align(u->u.strct.fields[i].ty, fa);
         if (fa > maxa) maxa = fa;
     }
     return maxa;
@@ -958,7 +972,7 @@ static const CGTyS *ty_of_ast(Codegen *g, const Type *t)
             CGField *cf = &blk[i];
             u32 fa, fs;
             if (!fv) return NULL;
-            fa = fv->t.align;
+            fa = cg_field_align(f->ty, fv->t.align);
             fs = fv->t.width;
             if (fs == 0)
                 return fail(g, "recursive struct type"), NULL;
@@ -1006,20 +1020,20 @@ static int big_is_neg(Big a) { return (a.v[7] >> 63) != 0; }
 static int big_add(Big *r, Big a, Big b)
 {
     u64 carry = 0;
-    int i, cin_msb = 0, cout_msb = 0;
+    int i;
     for (i = 0; i < 8; i++) {
         u64 s = a.v[i] + b.v[i];
         u64 c1 = s < a.v[i];
         u64 s2 = s + carry;
         u64 c2 = s2 < s;
-        if (i == 7) cin_msb = (int)carry;
         r->v[i] = s2;
         carry = c1 + c2;
-        if (i == 7) cout_msb = (int)carry;
     }
-    if (cin_msb != cout_msb) {
+    /* signed overflow of 512-bit two's complement: both operands have the
+       same sign and the sum has the other one (the carries between limbs
+       say nothing about bit 511) */
+    if (big_is_neg(a) == big_is_neg(b) && big_is_neg(*r) != big_is_neg(a))
         return 1;   /* unbounded result leaves 512-bit two's complement */
-    }
     return 0;
 }
 
@@ -1751,6 +1765,10 @@ static void scan_call(Codegen *g, const Expr *e)
             for (i = 0; i < e->u.arr.nelems; i++) scan_call(g, &e->u.arr.elems[i]);
             return;
         }
+        if (e->kind == EX_STRUCT_LIT) {
+            for (i = 0; i < e->u.slit.ninits; i++) scan_call(g, e->u.slit.inits[i].val);
+            return;
+        }
         return;
     }
     {
@@ -1865,6 +1883,7 @@ static int scan_stmt(Codegen *g, const Stmt *st, u32 *temps)
                literals (like array elements) */
             if (st->u.let.init->u.slit.ninits != ty->t.nfields)
                 return fail(g, "internal: struct literal field count mismatch");
+            scan_call(g, st->u.let.init);   /* calls inside member values */
             for (i = 0; i < ty->t.nfields; i++) {
                 u32 es = init_budget(g, st->u.let.init->u.slit.inits[i].val,
                                      ty->t.fields[i].ty);
@@ -1873,6 +1892,7 @@ static int scan_stmt(Codegen *g, const Stmt *st, u32 *temps)
             return 0;
         }
         if (st->u.let.init && st->u.let.init->kind == EX_ARRAY_LIT) {
+            scan_call(g, st->u.let.init);   /* calls inside element values */
             for (i = 0; i < st->u.let.init->u.arr.nelems; i++) {
                 u32 es = init_budget(g, &st->u.let.init->u.arr.elems[i],
                                      ty->t.sub);
@@ -1944,7 +1964,10 @@ static int scan_stmt(Codegen *g, const Stmt *st, u32 *temps)
 /* ---- emission ---- */
 
 #define TOFF(g) ((g)->sec[SEC_TEXT].used)
-#define TMP_OFF(t) (cg.varbytes + 8u * (t))
+/* Frame, from RSP upward (docs/backend.md §4): outgoing call area, locals,
+   temp slots. cg.outbytes is known only after the pre-pass, which then
+   shifts every local by it (emit_fn). */
+#define TMP_OFF(t) (cg.outbytes + cg.varbytes + 8u * (t))
 
 /* re-establish the canonical 64-bit form after a narrow operation */
 static void reext(Codegen *g, int r, const CGTyS *t)
@@ -2174,9 +2197,11 @@ static int emit_call(Codegen *g, u32 fn_label, const Expr *args, u32 nargs,
         for (j = 0; j < i; j++)
             slot += is_foldable(&args[j]) ? 1 : expr_size(g, &args[j]);
         mov_rm(g, RG_RAX, RG_RSP, (s32)TMP_OFF(slot), 8, EXT_NONE);
+        /* the callee reads stack argument k at its [rsp + stack_arg_base + 8k],
+           which is the caller's [rsp + shadow + 8k]: the outgoing area is the
+           lowest part of the frame */
         mov_mr(g, RG_RSP,
-               (s32)(cg.varbytes + 8u * cg.ntemps + t->shadow_space_bytes +
-                     8u * (i - t->n_int_arg_regs)),
+               (s32)(t->shadow_space_bytes + 8u * (i - t->n_int_arg_regs)),
                RG_RAX, 8);
     }
     call32(g, fn_label);
@@ -2495,29 +2520,6 @@ void cg_union_lit(Codegen *g, const Expr *lit)
     mov_mr(g, RG_RSP, (s32)dst, RG_RAX, m->ty->t.width);
 }
 
-/* the union reading of EX_FIELD: the member's address (base address + 0)
-   in RG_RAX, the register the struct field-address path uses. Every
-   member sits at offset 0 in the union view, so the path's constant
-   displacement is 0 and the load, store, address-of and chain contexts
-   continue from the register per the codegen.h §union emission rules;
-   the member table is resolved by the same route the struct path uses
-   (field_view over the union view). */
-void cg_union_field(Codegen *g, const Expr *e)
-{
-    const CGTyS *bt;
-    if (!e || e->kind != EX_FIELD) {
-        fail(g, "internal: union field access on a non-field");
-        return;
-    }
-    bt = expr_type(g, e->u.fld.base, NULL);
-    if (!bt) return;
-    if (bt->t.kind != 3 || !bt->t.is_union) {
-        fail(g, "internal: union field access on a non-union");
-        return;
-    }
-    gen_addr(g, e, RG_RAX, 0);
-}
-
 /* ---- statements ---- */
 
 static int gen_block(Codegen *g, const Block *b);
@@ -2679,7 +2681,8 @@ static int emit_fn(Codegen *g, u32 index)
     cg.ntemps = temps;
     /* frame F: rsp is 16-byte aligned inside the frame; entry rsp is 8 mod
        16 (return address pushed), so F is 8 mod 16 (backend.md §4) */
-    cg.frame = align_to(cg.varbytes + 8u * cg.ntemps + cg.outbytes, 8);
+    for (i = 0; i < cg.nvars; i++) cg.vars[i].off += cg.outbytes;
+    cg.frame = align_to(cg.outbytes + cg.varbytes + 8u * cg.ntemps, 8);
     if ((cg.frame & 15u) == 0) cg.frame += 8;
     def_label(g, f->label, SEC_TEXT, TOFF(g));
     sub_rsp(g, cg.frame);
@@ -2689,8 +2692,9 @@ static int emit_fn(Codegen *g, u32 index)
         if (i < g->tgt->n_int_arg_regs) {
             mov_mr(g, RG_RSP, (s32)v->off, g->tgt->int_arg_regs[i], 8);
         } else {
+            /* entry rsp + stack_arg_base + 8k, seen from the reserved frame */
             mov_rm(g, RG_RAX, RG_RSP,
-                   (s32)(g->tgt->stack_arg_base +
+                   (s32)(cg.frame + g->tgt->stack_arg_base +
                          8u * (i - g->tgt->n_int_arg_regs)), 8, EXT_NONE);
             mov_mr(g, RG_RSP, (s32)v->off, RG_RAX, 8);
         }

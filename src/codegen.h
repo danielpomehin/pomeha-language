@@ -220,12 +220,6 @@ u32 cg_union_align(const Decl *u);
    literal field): zero-then-store per the rules above. */
 void cg_union_lit(Codegen *cg, const Expr *lit);
 
-/* Emit the union reading of EX_FIELD: the member's address (base address
-   + 0) in the register the struct field-address path uses; the load,
-   store, address-of and chain contexts continue from it per the rules
-   above. */
-void cg_union_field(Codegen *cg, const Expr *e);
-
 /* ---- PE32+ writer (pe.c): layout, one fixup patch pass, serialization ----
    (backend.md §2 steps 2–4; §6.1 image format). Consumes codegen's output
    as-is; writes nothing to disk — main.c owns the file IO around it. */

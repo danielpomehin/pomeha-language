@@ -1,5 +1,6 @@
 /* test_codegen.c — host unit tests for stage 4 codegen and the PE32+
-   writer (own main, style of tests/test_lexer.c, no test framework).
+   writer (own main, style of tests/test_lexer.c, no test framework; the
+   PE32+ writer's own layout and .reloc tests are in tests/test_pe.c).
    The AST is built by hand from the node layouts of parser.h (plain
    structs, static storage), so the tests link codegen.c + pe.c only and
    check exactly what the backend consumes: emitted instruction bytes,

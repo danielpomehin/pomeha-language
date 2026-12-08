@@ -1,1 +1,0 @@
-docs/selfhosting.md | Status line records D1–D8 resolved (2026-12-06); §8 items gained one Outcome line each; §1–§7 unchanged.

@@ -1,1 +1,0 @@
-src/codegen.h | Stage 4 interface: codegen entry points, target descriptors, image writers, union emission helpers and rules (member offset 0, zero-then-store).

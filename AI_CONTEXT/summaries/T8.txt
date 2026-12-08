@@ -1,5 +1,0 @@
-src/lexer.h | TokenKind in ast.md 3.1 order, Token/Span/Slice with static asserts, explicit Lexer state, lexer_init and lexer_next.
-src/lexer.c | Stage 1: whitespace, comments, 21 reserved words, identifiers, decimal/hex/binary literals with u64 overflow flag, 29 symbols, maximal munch, sticky first-error state.
-tests/test_lexer.c | Host unit tests with own main: every kind, munch boundaries, spans, comments, error positions and messages, sticky stop, 53-kind smoke stream.
-build.sh | Added test mode: compiles tests/test_*.c with src/*.c except src/main.c into build/, runs each, any failure exits nonzero.
-AI_CONTEXT/summaries/T8.txt | This summaries file.

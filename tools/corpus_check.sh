@@ -1,10 +1,10 @@
 #!/bin/sh
-# corpus_check.sh — T37 + T44: verify the union corpus (a2_*.pomeha) and
-# the size_of corpus (a3_*.pomeha), the layer-3 integration check of
+# corpus_check.sh — verify the runnable corpus (a2_* .. a9_*: unions, size_of,
+# calls with stack arguments, wide constant folding), the layer-3 integration check of
 # docs/testing.md applied to the corpus directory, mirroring
 # tools/linux_check.sh:
 #   1. build the compiler (./build.sh),
-#   2. compile every tests/selfhost/corpus/a2_*.pomeha and a3_*.pomeha
+#   2. compile every tests/selfhost/corpus/a[2-9]_*.pomeha
 #      with --target uefi (image is produced, not run: QEMU+OVMF are
 #      test-only and not needed here) and with --target linux,
 #   3. run each Linux executable natively on the host and compare
@@ -31,13 +31,13 @@ fail() {
 [ -d "$CORPUS" ] || fail "missing $CORPUS"
 command -v cc >/dev/null 2>&1 || fail "cc not found"
 
-# Build the compiler, then every a2 sample for both targets; the
+# Build the compiler, then every corpus sample for both targets; the
 # Linux executables must run and exit with their expected code.
 ./build.sh || fail "build.sh failed"
 mkdir -p "$OUT" || fail "cannot create $OUT"
 
-for src in "$CORPUS"/a2_*.pomeha "$CORPUS"/a3_*.pomeha; do
-    [ -f "$src" ] || fail "no a2_*/a3_*.pomeha in $CORPUS"
+for src in "$CORPUS"/a[2-9]_*.pomeha; do
+    [ -f "$src" ] || fail "no a2_*..a9_*.pomeha in $CORPUS"
     name=$(basename "$src" .pomeha)
 
     expected=$(sed -n 's|^// expected exit: \([0-9][0-9]*\)$|\1|p' "$src" | head -n 1)

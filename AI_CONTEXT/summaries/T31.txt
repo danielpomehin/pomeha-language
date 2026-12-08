@@ -1,1 +1,0 @@
-src/sema.h | Sema interface: struct and union layout-fact rows with member facts, union check entry points, full union rule set (ast.md §7.1).

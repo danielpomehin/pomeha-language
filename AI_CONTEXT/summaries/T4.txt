@@ -1,4 +1,0 @@
-build.sh | POSIX sh; compiles all src/*.c with cc -std=c11 -O2 into build/pomeha; no make or third-party tools.
-src/main.c | Compiler entry placeholder; empty main returns 0; no includes, zero dependencies.
-docs/testing.md | Test approach: host C unit tests per module; UEFI integration in QEMU+OVMF; native Linux target; QEMU/OVMF test-only.
-AI_CONTEXT/summaries/T4.txt | T4 summaries for build.sh, src/main.c, docs/testing.md.

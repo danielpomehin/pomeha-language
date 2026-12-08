@@ -1,0 +1,46 @@
+// a4_call_args.pomeha - calls with stack arguments (docs/backend.md sections
+// 4, 6.3, 7.3): arguments beyond the register count (6 on Linux, 4 on UEFI)
+// go to the outgoing call area at the bottom of the caller's frame and are
+// read by the callee above its own frame. Covers 5 to 9 arguments, calls
+// nested in arguments, recursion with stack arguments, and calls inside
+// struct and array initializers (the outgoing area must be sized for them).
+// Each check returns its number on failure; 0 means all passed.
+//
+// expected exit: 0
+
+struct Pair { a: i64, b: i64 }
+
+fn id(x: i64) -> i64 {
+    return x;
+}
+
+fn sum5(a: i64, b: i64, c: i64, d: i64, e: i64) -> i64 {
+    return a + b * 10 + c * 100 + d * 1000 + e * 10000;
+}
+
+fn sum9(a: i64, b: i64, c: i64, d: i64, e: i64, f: i64, g: i64, h: i64, i: i64) -> i64 {
+    return a + b * 10 + c * 100 + d * 1000 + e * 10000 + f * 100000 +
+           g * 1000000 + h * 10000000 + i * 100000000;
+}
+
+fn count(n: i64, a: i64, b: i64, c: i64, d: i64, e: i64, f: i64) -> i64 {
+    if n == 0 {
+        return a + b + c + d + e + f;
+    }
+    return count(n - 1, a + 1, b, c, d, e, f + 1);
+}
+
+fn main() -> i32 {
+    if sum5(1, 2, 3, 4, 5) != 54321 { return 1; }
+    if sum9(1, 2, 3, 4, 5, 6, 7, 8, 9) != 987654321 { return 2; }
+    if sum9(id(1), id(2), id(3), id(4), id(5), id(6), id(7), id(8), id(9)) != 987654321 { return 3; }
+    if sum9(1, 2, 3, 4, 5, 6, id(7), id(8), sum5(1, 1, 1, 1, 1) - 11110) != 187654321 { return 4; }
+    if count(10, 0, 0, 0, 0, 0, 0) != 20 { return 5; }
+    let p: Pair = { a: sum9(1, 1, 1, 1, 1, 1, 3, 4, 0), b: id(2) };
+    if p.a != 43111111 { return 6; }
+    if p.b != 2 { return 7; }
+    let arr: [2]i64 = [sum9(0, 0, 0, 0, 0, 0, 1, 2, 0), sum9(0, 0, 0, 0, 0, 0, 5, 6, 0)];
+    if arr[0] != 21000000 { return 8; }
+    if arr[1] != 65000000 { return 9; }
+    return 0;
+}

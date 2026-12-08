@@ -1,1 +1,0 @@
-tools/test_ai.py | Unit tests for tools/ai.py: throwaway git repos, pty-answered prompts, next, integrate, done, audit flows, allowed-set and commit checks.

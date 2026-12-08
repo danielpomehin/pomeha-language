@@ -1,0 +1,23 @@
+// a5_const_wide.pomeha - constant folding with intermediates far wider than
+// 64 bits (docs/syntax.md section 8.6): sema and stage 4 both fold exactly
+// inside the 512-bit two's-complement range, and only the final value must
+// fit the declared type. Regression sample: a sum whose operands sit in the
+// top limb of the 512-bit form used to be reported as out of range by stage 4.
+// Each check returns its number on failure; 0 means all passed.
+//
+// expected exit: 0
+
+let A: i64 = (1 << 450) + (1 << 450) - (1 << 451) + 5;
+let B: i64 = 0 - (1 << 500) - (1 << 500) + (1 << 501) - 7;
+let C: i64 = (1 << 300) / (1 << 290) + (1 << 100) % 1000;
+let D: u64 = 18446744073709551615 * 18446744073709551615 / 18446744073709551615;
+let E: i64 = (1 << 505) - (1 << 505) - 9223372036854775807 - 1;
+
+fn main() -> i32 {
+    if A != 5 { return 1; }
+    if B != 0 - 7 { return 2; }
+    if C != 1024 + 376 { return 3; }
+    if D != 18446744073709551615 { return 4; }
+    if E != 0 - 9223372036854775807 - 1 { return 5; }
+    return 0;
+}

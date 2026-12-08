@@ -1,1 +1,0 @@
-README.md | Synced with locked v0.1 docs: bool byte ops, no .bss, entry both targets, UEFI-first order, pmemsave checks, AI_CONTEXT layout.

@@ -1,4 +1,4 @@
-Status: locked v0.1 (2026-12-05)
+Status: locked v0.1 (2026-12-05); layout and commands brought in line with the repository (2026-12-08)
 
 # Testing
 
@@ -6,9 +6,12 @@ Decided test approach for the pomeha compiler (task T4). All testing runs on pla
 
 ## Layers
 
-1. **Unit tests (host).** One small C test executable per compiler module. `tests/unit/<module>_test.c` has its own `main()` with explicit assertions and is compiled together with the module sources from `src/`. A failing check prints its name and exits nonzero; exit 0 means the module passed.
-2. **Integration tests, UEFI target.** A sample `.pomeha` program is compiled to the UEFI target and the produced image is booted in QEMU with OVMF firmware. pomeha v0.1 has no output facilities (docs/syntax.md §13), so a sample that must expose a computed value stores it at a fixed guest address recorded next to the sample; the test reads that memory back with the QEMU monitor (`pmemsave`) and compares it with the expected bytes. The serial log is captured for diagnosis only.
-3. **Integration tests, Linux target (native).** A sample `.pomeha` program is compiled to the Linux target and the produced executable is run directly on the host; its exit code is checked against the expected value. A v0.1 program produces no other output (the backend stub's only syscall is exit_group, docs/backend.md §7.2); a faulty sample terminates by signal, which the test also detects.
+1. **Unit tests (host).** One small C test executable per compiler module, `tests/test_<module>.c` (own `main()`, explicit assertions, no framework), compiled together with the module sources from `src/`. A failing check prints its name and exits nonzero; exit 0 means the module passed. `sh build.sh test` builds and runs all of them.
+2. **Integration tests, UEFI target.** `tests/uefi_main.pomeha` is compiled to the UEFI target and the produced image is booted in QEMU with OVMF firmware (`sh tools/uefi_check.sh`). pomeha has no output facilities (docs/syntax.md §13), so the sample stores its computed value at a fixed guest address; the check reads that memory back with the QEMU monitor (`pmemsave`) and compares it with the expected bytes. The serial log is captured for diagnosis only.
+3. **Integration tests, Linux target (native).** `tests/linux_main.pomeha` is compiled to the Linux target and run directly on the host; its exit code is checked (`sh tools/linux_check.sh`). A faulty sample terminates by signal, which the check also detects.
+4. **Corpus (host).** `tests/selfhost/corpus/a[2-9]_*.pomeha` are runnable programs, each returning 0 from `main` when all its internal checks pass; `sh tools/corpus_check.sh` compiles every one for Linux, runs it and checks the exit code 0, and compiles it for UEFI. `a1_*` are the compile-error samples for structs (diagnostics are checked by the unit tests).
+
+`sh tools/check.sh` runs the whole chain in order (unit tests, Linux check, corpus, UEFI check) and stops at the first failure.
 
 QEMU and OVMF are test-only infrastructure. They never enter the compiler, the runtime, the language output, or any shipped artifact; everything shipped keeps the zero-dependency rule. Only layer 2 needs QEMU/OVMF installed on the test machine.
 
@@ -16,36 +19,29 @@ QEMU and OVMF are test-only infrastructure. They never enter the compiler, the r
 
 ```
 tests/
-  unit/                one <module>_test.c per compiler module
-  integration/uefi/    sample .pomeha programs for the UEFI target
-  integration/linux/   sample .pomeha programs for the Linux target
-build/tests/           test binaries and run artifacts (generated)
+  test_lexer.c  test_parser.c  test_parser_union.c  test_sema.c
+  test_codegen.c  test_elf.c  test_pe.c      unit tests, one per module
+  linux_main.pomeha                          layer 3 sample
+  uefi_main.pomeha                           layer 2 sample
+  selfhost/corpus/                           layer 4 programs (a1_* errors, a2_*..a9_* runnable)
+tools/
+  check.sh  linux_check.sh  uefi_check.sh  corpus_check.sh
+build/                                       compiler and test binaries (generated, git-ignored)
 ```
 
 ## How to add a test
 
-- Unit: add `tests/unit/<module>_test.c` with a `main()` that runs the checks for one module (replace `<module>` with the real module name) and compile it together with that module's sources.
-- Integration: add a sample `.pomeha` program under `tests/integration/uefi/` or `tests/integration/linux/` and record the expected result next to it.
+- Unit: add checks to the `tests/test_<module>.c` of the module, or a new `tests/test_<module>.c` with its own `main()`; `build.sh` compiles every `tests/test_*.c` together with all of `src/*.c` except `main.c`.
+- Corpus: add `tests/selfhost/corpus/aN_<name>.pomeha` (N = 2..9) whose `main` returns the number of the first failed check and 0 on success; the header comment states what it covers and `// expected exit: 0`.
+- Integration: extend `tests/linux_main.pomeha` or `tests/uefi_main.pomeha` and keep the expected result in the matching tool script.
 
 ## How to run tests
 
-Build the compiler first with `./build.sh`.
-
-- Unit, example for a module named `lexer` (names follow the real modules once they exist):
-
 ```
-cc -std=c11 -O2 -Wall -Wextra -o build/tests/lexer_test tests/unit/lexer_test.c src/lexer.c
-./build/tests/lexer_test
+sh build.sh            # build the compiler into build/pomeha
+sh build.sh test       # build and run all unit tests
+sh tools/linux_check.sh
+sh tools/corpus_check.sh
+sh tools/uefi_check.sh # needs qemu-system-x86_64 and OVMF
+sh tools/check.sh      # all of the above in order
 ```
-
-- Integration, UEFI: compile a sample to the UEFI target, copy the image into a FAT drive as `EFI/BOOT/BOOTX64.EFI`, then boot and capture the serial log:
-
-```
-qemu-system-x86_64 -bios OVMF.fd \
-  -drive format=raw,file=fat:rw:build/tests/uefi \
-  -serial file:build/tests/uefi_serial.log
-```
-
-Read back the sample's fixed result address with the QEMU monitor (`pmemsave`) and compare the bytes with the expected value recorded next to the sample; `build/tests/uefi_serial.log` is kept for diagnosis.
-
-- Integration, Linux: compile a sample to the Linux target and run the produced executable on the host; compare output and exit code with the expected result.

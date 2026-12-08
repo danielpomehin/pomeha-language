@@ -1,1 +1,0 @@
-tools/linux_check.sh | New: builds the compiler, compiles tests/linux_main.pomeha with --target linux, runs the ELF64 natively, requires exit code 42.

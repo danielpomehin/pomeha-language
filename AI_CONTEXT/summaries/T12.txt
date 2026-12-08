@@ -1,5 +1,0 @@
-src/codegen.h | Codegen interface: Target descriptor, section/fixup/label model, codegen_init/run, pe_write; documents pe.c deviation.
-src/codegen.c | Stage 4: table-driven x86_64 encoder, per-section buffers, fixups, MS x64 frames and slots, unbounded folding, entry stub, globals.
-src/pe.c | UEFI descriptor values and PE32+ writer: layout, one fixup patch pass, .reloc when ABS64 exists, image serialization.
-tests/test_codegen.c | Host unit tests with own main: instruction bytes, PE header and section layout, fixup resolution, fold and narrow rules.
-AI_CONTEXT/summaries/T12.txt | Summaries file listing the four T12 files and this file.

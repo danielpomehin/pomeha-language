@@ -1,0 +1,37 @@
+// a6_composite_align.pomeha - composite fields and members align to 8
+// (docs/syntax.md sections 4.6 and 4.7): a struct, a union or an array of
+// them used as a field is placed at an offset that is a multiple of 8, even
+// when the composite itself has alignment 1 or 2; its own size and the
+// stride of its elements stay the composite's own size. Fixes the sizes and
+// the byte offsets observed through address arithmetic.
+// Each check returns its number on failure; 0 means all passed.
+//
+// expected exit: 0
+
+struct Inner { x: u8 }                       // size 1, alignment 1
+struct Outer { a: u8, i: Inner, b: u8 }      // a@0, i@8, b@9; alignment 8; size 16
+struct Arr { a: u8, r: [2]Inner }            // a@0, r@8 (2 bytes); alignment 8; size 16
+union U { p: u8, q: u16 }                    // size 2, alignment 2
+struct WithU { a: u8, u: U }                 // a@0, u@8; alignment 8; size 16
+union Wide { i: Inner, b: u8 }               // member Inner aligns 8: alignment 8; size 8
+struct Plain { a: u8, b: u16 }               // primitives keep natural alignment: b@2; size 4
+
+fn main() -> i32 {
+    if size_of(Inner) != 1 { return 1; }
+    if size_of(Outer) != 16 { return 2; }
+    if size_of(Arr) != 16 { return 3; }
+    if size_of(U) != 2 { return 4; }
+    if size_of(WithU) != 16 { return 5; }
+    if size_of(Wide) != 8 { return 6; }
+    if size_of(Plain) != 4 { return 7; }
+    if size_of([3]Inner) != 3 { return 8; }
+    let o: Outer = { a: 1, i: { x: 2 }, b: 3 };
+    let base: u64 = &o as u64;
+    if (&o.i as u64) - base != 8 { return 9; }
+    if (&o.b as u64) - base != 9 { return 10; }
+    let w: WithU = { a: 1, u: { q: 513 } };
+    if (&w.u as u64) - (&w as u64) != 8 { return 11; }
+    if o.i.x != 2 { return 12; }
+    if o.b != 3 { return 13; }
+    return 0;
+}
