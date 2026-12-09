@@ -1,18 +1,45 @@
-// T13 UEFI integration sample (docs/testing.md, layer 2: pomeha v0.1 has
-// no output facilities, docs/syntax.md §13, so a computed value is stored
-// at a fixed guest address and read back with the QEMU monitor pmemsave).
-// Minimal valid v0.1 program; exercises locals, runtime add, int->pointer
-// cast, deref store and the fn main() -> i32 entry contract.
+// T13 UEFI integration sample, extended by T58 (docs/testing.md, layer 2:
+// pomeha v0.1 has no output facilities, docs/syntax.md §13, so computed
+// values are stored at fixed guest addresses and read back with the QEMU
+// monitor pmemsave).
+// Exercises locals, runtime add, int->pointer cast, deref store, the
+// fn main() -> i32 entry contract, a call with 7 arguments (UEFI passes
+// only the first 4 arguments in registers, arguments 5-7 travel through
+// the outgoing stack area, docs/backend.md 6.3/7.3) and composite-field
+// alignment to 8 with offsets computed at run time (docs/syntax.md 4.6/4.7).
 //
-// Result address: 0x1000000 (guest physical, RAM under OVMF/QEMU).
-// Expected bytes at that address: 2a 00 00 00 00 00 00 00
-// (u64 42 little-endian; the sum 40 + 2 is computed at run time).
-// tools/uefi_check.sh encodes exactly these values.
+// Result addresses (guest physical, RAM under OVMF/QEMU) and expected
+// bytes (u64 little-endian); tools/uefi_check.sh encodes exactly these:
+//   0x1000000: 2a 00 00 00 00 00 00 00   u64 42      (sum 40 + 2, run time)
+//   0x1000040: b1 cb 74 00 00 00 00 00   u64 7654321 (sum7(1..7) weighted sum)
+//   0x1000080: 29 03 00 00 00 00 00 00   u64 809     (field offsets 8 and 9)
+
+struct Inner { x: u8 }
+struct Outer { a: u8, i: Inner, b: u8 }      // a@0, i@8 (aligns to 8), b@9
+
+fn sum7(a: u64, b: u64, c: u64, d: u64, e: u64, f: u64, g: u64) -> u64 {
+    return a + b * 10 + c * 100 + d * 1000 + e * 10000 + f * 100000 +
+           g * 1000000;
+}
 
 fn main() -> i32 {
     let a: u64 = 40;
     let b: u64 = 2;
     let p: *u64 = 0x1000000 as *u64;
     *p = a + b;
+    // Stack arguments: UEFI passes only 4 arguments in registers, so the
+    // arguments 5-7 of sum7 are read by the callee from the stack.
+    let s: u64 = sum7(1, 2, 3, 4, 5, 6, 7);
+    let ps: *u64 = 0x1000040 as *u64;
+    *ps = s;
+    // Composite-field alignment: offsets computed at run time through
+    // address arithmetic (a@0, i@8, b@9; field values 1, 2, 3). The stored
+    // value 809 encodes both offsets: i@8 and b@9.
+    let o: Outer = { a: 1, i: { x: 2 }, b: 3 };
+    let base: u64 = &o as u64;
+    let oi: u64 = (&o.i as u64) - base;
+    let ob: u64 = (&o.b as u64) - base;
+    let pc: *u64 = 0x1000080 as *u64;
+    *pc = oi * 100 + ob;
     return 0;
 }

@@ -1,0 +1,4 @@
+src/codegen.c | Stage 4 x86_64 emitter: encoder, per-run state cg, fixups, expression and function emission; composite layout lives in codegen_layout.c.
+src/codegen_internal.h | Stage 4 internal interface: capacity macros, view types, CGState cg, cg_src, fail, align_to, ty_new/ty_prim/ty_ptr, ty_of_ast.
+src/codegen_layout.c | Composite layout area: ty_of_ast type views, cg_member_layout, cg_union_size, cg_union_align, private helpers cg_src, cg_named_decl, cg_field_align, struct_by_name.
+ai/summaries/T59.txt | T59 summaries: codegen.c, codegen_internal.h, codegen_layout.c.

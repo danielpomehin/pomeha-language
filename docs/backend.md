@@ -30,6 +30,8 @@ All stages run in memory, one pass over code:
 3. Patch: one linear walk of the fixup lists writes final values (3.3).
 4. Serialize: the target writer (PE32+ or ELF64) emits headers and section contents. The image is final.
 
+Layout facts (T61): stage 4 consumes the composite layout facts the semantic stage recorded (sema.h SemaStruct rows, published to codegen before emission) instead of recomputing the struct layout rule; the emitted bytes are identical to the previous stage-4 recomputation. The Decl-only union helpers keep the same formula as the single fallback for runs without rows (host unit tests over hand-built ASTs).
+
 Section set, fixed on both targets: .text (code), .rodata (constants), .data (initialized writable), plus .reloc on UEFI when ABS64 fixups exist. There is no .bss: v0.1 has no zero-filled data — every global is compile-time initialized (docs/syntax.md §5). The PE writer names .rodata as .rdata; buffer contents are identical.
 
 ## 3. Instruction encoding

@@ -1,0 +1,13 @@
+# Names docs mention intentionally: planned constructs, the future
+# self-hosting syscall surface, the future pomeha module names, and the
+# naming-convention mention. Not drift; ai/ai.py skips these.
+const_struct
+const_array
+sys_open
+sys_read
+sys_write
+sys_close
+sys_mmap
+pomeha_self
+pomeha_self2
+snake_case

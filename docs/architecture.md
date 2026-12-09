@@ -42,20 +42,34 @@ Rule: one C file per pipeline stage; shared declarations in headers. The layout 
 | src/lexer.h | lexer interface and token structures; also the fixed-width integer typedefs (`u8 u16 u32 u64`) |
 | src/lexer.c | stage 1: bytes -> token stream; owns line/column tracking |
 | src/parser.h | AST node types (docs/ast.md), the `Arena`, the parser interface, and the depth limits `PARSER_MAX_NEST` / `PARSER_MAX_CHAIN` |
-| src/parser.c | stage 2: token stream -> syntax tree; structural validation only |
+| src/parser.c | stage 2 core: arena and token memory, name tables, error helpers, the token cursor, statements and declarations, parse_program, parser_init/parser_run |
+| src/parser_expr.c | stage 2: the type grammar and the §8.1 expression ladder (unary/postfix, calls, array/struct literals, size_of, lvalue rule, const-initializer check); shares parser_internal.h |
+| src/parser_internal.h | stage 2 internal header: the parser.c/parser_expr.c shared internals; parser.h stays the only public contract |
 | src/sema.h | semantic interface consumed by codegen |
-| src/sema.c | stage 3: validation plus the facts codegen needs; checks only, never rewrites, never infers |
+| src/sema.c | stage 3 core: message and type helpers, check_type, sema_check_size_of, sema_init/sema_run; checks only, never rewrites, never infers |
+| src/sema_big.c | stage 3: unbounded big-integer arithmetic (512-bit-class magnitude limbs) behind the constant folder |
+| src/sema_const.c | stage 3: compile-time constant evaluation (§8.6 L3) through sema_big.c |
+| src/sema_names.c | stage 3: name resolution (locals/tops) and the §4.7 union literal and member checks |
+| src/sema_expr.c | stage 3: type_expr — the expression typing rules |
+| src/sema_stmt.c | stage 3: statement walking, termination rules, global initializer checks, walk_decl |
+| src/sema_internal.h | stage 3 internal header: shared helpers and the cross-file prototypes; sema.h stays the only public contract |
 | src/codegen.h | stage 4 interface: checked program + Target -> machine code buffer; also the `Target` descriptor type (section 4) and the writer interfaces |
-| src/codegen.c | stage 4: all x86_64 instruction selection and encoding; target-agnostic by construction |
+| src/codegen.c | stage 4 core: state blocks (sections, fixups, labels, tables), fail, codegen_init/codegen_run; target-agnostic by construction |
+| src/codegen_enc.c | stage 4: the table-driven x86_64 encoder, one helper per instruction form (backend.md §3.1) |
+| src/codegen_fold.c | stage 4: 512-bit big-integer arithmetic and compile-time constant folding (§8.6 L3, §8.8) |
+| src/codegen_scan.c | stage 4: pass-1 collection, name lookup, the derived type views and the slot/frame pre-pass (backend.md §4) |
+| src/codegen_expr.c | stage 4: expression emission — values, addresses, calls, composite literal stores |
+| src/codegen_stmt.c | stage 4: statement/function emission, global initializers, the entry stub |
+| src/codegen_internal.h | stage 4 internal header: shared state type and cross-file prototypes; codegen.h stays the only public contract |
 | src/pe.c | UEFI x86_64: the `target_uefi` descriptor, PE32+ image writer, the `.reloc` section, UEFI startup contract |
 | src/elf.c | Linux x86_64: the `target_linux` descriptor, ELF64 image writer, raw-syscall startup contract |
 
 Notes:
 
-- Where the original design differs: `src/common.h` (typedefs and `Arena`) lives in lexer.h and parser.h; `src/diag.*` is replaced by each stage's single sticky first error (`err_msg`, `err_line`, `err_col`) printed by main.c (section 3); `src/source.*` is the file read in main.c; `src/target.*` is the `Target` type in codegen.h and `target_uefi.c` / `target_linux.c` are pe.c and elf.c (descriptor and writer together); the choice by name is the `--target` dispatch in main.c; `src/semantic.*` is named sema.*; the AST types are in parser.h, there is no ast.h.
+- Where the original design differs: src/common.h (typedefs and `Arena`) lives in lexer.h and parser.h; `src/diag.*` is replaced by each stage's single sticky first error (`err_msg`, `err_line`, `err_col`) printed by main.c (section 3); `src/source.*` is the file read in main.c; `src/target.*` is the `Target` type in codegen.h and target_uefi.c and target_linux.c are pe.c and elf.c (descriptor and writer together); the choice by name is the `--target` dispatch in main.c; `src/semantic.*` is named sema.*; the AST types are in parser.h, there is no ast.h.
 - Host contact is confined to main.c (read input, write output, stderr, process exit). The stage sources call no C library function with an effect on the host; they use `<stdint.h>`/`<stddef.h>` types and plain memory operations on static buffers. The writers serialize in memory only.
 - Capacities are static and explicit (docs/ast.md §10): arenas and tables are fixed-size, and exhausting one is a diagnostic, never a silent limit. Tree depth is bounded by the parser (128 nested constructs, 128 links per operator chain) so the recursive stages 3 and 4 cannot overflow the host stack.
-- Per-stage tests: tests/test_lexer.c, test_parser.c, test_parser_union.c, test_sema.c, test_codegen.c, test_elf.c, test_pe.c (docs/testing.md).
+- Per-stage tests: tests/test_lexer.c, test_parser.c, test_parser_expr.c, test_parser_errors.c, test_parser_union.c, test_sema.c, test_sema_valid.c, test_sema_structs.c, test_sema_unions.c, test_sema_sizeof.c, test_sema_limits.c, test_codegen_expr.c, test_codegen_comp.c, test_codegen_union.c, test_codegen_sizeof.c, test_codegen_stack.c, test_codegen_align.c, test_elf.c, test_pe.c (docs/testing.md).
 
 ## 3. Error reporting
 
@@ -70,7 +84,7 @@ Notes:
 
 Goal: the same codegen serves the two targets, stated identically in the design docs: first target UEFI x86_64 (PE32+), second Linux x86_64 (ELF64).
 
-Design: codegen.c owns all x86_64 instruction selection and encoding and never branches on the active target. It reads ABI facts from a const Target descriptor (codegen.h) and calls that descriptor's container writers. Adding a target means adding one descriptor plus one container writer file; codegen.c and every other stage stay unchanged.
+Design: the stage 4 files own all x86_64 instruction selection and encoding (codegen_enc.c) and never branch on the active target. They read ABI facts from a const Target descriptor (codegen.h) and call that descriptor's container writers. Adding a target means adding one descriptor plus one container writer file; the stage 4 files and every other stage stay unchanged.
 
 Descriptor contents:
 
@@ -91,8 +105,8 @@ Rules:
 - pe.c and elf.c each hold one descriptor and one writer and never reference each other; only main.c knows both (the `--target` dispatch).
 - There is no default target: a run without an explicit `--target` is an error (explicitness over convenience).
 - RSP is managed by prologue/epilogue only. SIMD/XMM handling is not decided here; it will be carried in the descriptor the same way once needed.
-- Each target owns its startup contract; the entry sequence it requires is emitted from the descriptor, not hardcoded in codegen.c.
-- Machine code lives in per-section growable byte buffers in codegen.c; the container writers turn the sections into PE or ELF images. The byte-level container layout is decided in docs/backend.md (§6, §7) and implemented in pe.c and elf.c.
+- Each target owns its startup contract; the entry sequence it requires is emitted from the descriptor, not hardcoded in the codegen files.
+- Machine code lives in per-section growable byte buffers owned by the codegen stage files; the container writers turn the sections into PE or ELF images. The byte-level container layout is decided in docs/backend.md (§6, §7) and implemented in pe.c and elf.c.
 
 ## 5. Self-hosting path (note only)
 

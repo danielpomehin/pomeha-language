@@ -137,6 +137,16 @@ typedef struct {
    allocation. */
 void codegen_init(Codegen *g, const Program *prog, const Target *tgt, const u8 *src);
 
+/* Publish stage 3's layout-fact rows for this run (T61, sema.h
+   SemaStruct): codegen consumes composite sizes and alignments from these
+   rows instead of recomputing the struct layout rule (docs/backend.md §2).
+   Call after a clean sema_run and before codegen_run; the rows point into
+   the sema arena and must stay alive for the whole run, and must be
+   republished for every further run. Without rows (host unit tests over
+   hand-built ASTs) codegen_layout.c computes the same rule itself —
+   identical bytes, one formula home. */
+void codegen_set_sema(const SemaStruct *rows, u32 nrows);
+
 /* Emit one run: the entry stub into .text (backend.md §6.2), then every
    function, then every global into .data/.rodata. On success returns 0;
    fixups are recorded but NOT patched — layout and the one patch pass are

@@ -1,0 +1,1 @@
+tests/test_codegen_align.c | Codegen unit tests: struct, union and array fields and members align to 8, byte patterns and folded offsets, both targets.

@@ -1,0 +1,31 @@
+src/codegen.c | Stage 4 core: static state blocks (section buffers, fixups, labels, top-level tables), fail and align_to, and the entry points codegen_init/codegen_run; the stage's other files are listed in its banner.
+src/codegen_enc.c | Stage 4 x86_64 encoder: one helper per instruction form used by v0.1 (mov/alu/lea/rip/setcc/jmp/call/stack/syscall/imul/div/shift/unary), legacy encodings only, per-section byte buffers plus label and fixup recording (backend.md §3.1).
+src/codegen_fold.c | Stage 4 constant folding: 512-bit two's complement Big arithmetic and fold_expr/is_foldable/fold_imm for the §8.6 L3 forms; size_of folds through the same derived type views; a value out of range is a fail-fast diagnostic.
+src/codegen_scan.c | Stage 4 collection and pre-pass: collect_tops and the name lookups, ty_new/ty_prim/ty_ptr/expr_type (the type views every emission decision consumes), lvalue/expr sizes, and the static slot/frame scan scan_call/init_budget/scan_stmt (backend.md §4).
+src/codegen_expr.c | Stage 4 expression emission: reext/jcc_of/load helpers, gen_value_reg/gen_addr/gen_elem_base, emit_call, gen_expr_slot with the member-by-member composite stores and cg_union_lit (zero-then-store).
+src/codegen_stmt.c | Stage 4 statement emission: gen_stmt/gen_block, emit_fn with the frame of backend.md §4, emit_const_data and emit_globals (.rodata/.data with padding bytes present), emit_entry_stub.
+src/codegen_internal.h | Stage 4 internal interface: capacities, view types, CGState cg, cg_src, the shared emission enums and macros and the cross-file prototypes of the seven stage files; nothing outside the stage includes it.
+src/sema.c | Stage 3 core: buf/fail message helpers, primitive predicates, type_eq/mk_ptr, check_type (the type-tree check) and sema_check_size_of, sema_init/sema_run; the stage's other files are listed in its banner.
+src/sema_big.c | Stage 3 bignum: magnitude LE-limb arithmetic (mag_*/big_*) with arena allocation, trimming and the fits/cast checks behind the constant folder; the Big representation note lives in sema_internal.h; a value out of range is a fail-fast diagnostic.
+src/sema_const.c | Stage 3 constant evaluation: const_eval_raw folds every §8.6 L3 form through sema_big.c, const_eval is the checked entry, apply_const stores the folded view, all_const guards initializer lists.
+src/sema_names.c | Stage 3 names and unions: the local/top binding tables (loc_lookup/loc_declare/sm_top_lookup), struct_lit_names validation, and the §4.7 entry points sema_check_union_lit/sema_check_union_member.
+src/sema_expr.c | Stage 3 expression typing: type_expr checks one expression against the expected type — lvalue forms, composites through check_type's layout rows, constants through sema_const.c, spans per ast.md §4.
+src/sema_stmt.c | Stage 3 statements: walk_stmt/walk_block/walk_decl (the pass-2 driver from sema_run), term_stmt/term_block termination rules, check_global_init for global initializers.
+src/sema_internal.h | Stage 3 internal header: static inline error recording and err_buf helpers, slice_eq/name_is, the CTX context enum, the Big/CVal types (with the Big representation note) and the cross-file prototypes of the seven stage files.
+src/parser.c | Stage 2 core: arena and token memory, name tables, error helpers, the token cursor (cur/peek/adv/expect), AST allocation and fill helpers, list counting, statements/blocks/declarations, parse_program, parser_init/parser_run.
+src/parser_expr.c | Stage 2 expressions: parse_type and the §8.1 ladder — parse_binary_level chain, unary/postfix, parse_args, primaries, array/struct literals, size_of (§8.8), parse_lvalue, check_const_init.
+src/parser_internal.h | Stage 2 internal header: the parser.c/parser_expr.c shared internals (error helpers, cursor, allocators, parse_type); parser.h stays the only public contract.
+tests/test_codegen_expr.c | Codegen unit tests, own main: min/rich/fold/narrow expression byte patterns on both targets; hand-built ASTs from the parser.h layouts, links the backend only.
+tests/test_codegen_comp.c | Codegen unit tests, own main: struct/nest/arr literal byte patterns and member-by-member stores on both targets.
+tests/test_codegen_union.c | Codegen unit tests, own main: union literal/member/chain byte patterns, zero-then-store, mixed overwrites and the union view facts on both targets.
+tests/test_codegen_sizeof.c | Codegen unit tests, own main: folded size_of operand sizes on both targets through the derived type views.
+tests/test_sema.c | Sema unit tests, own main: entries, duplicates, undeclared names, assignment, calls, operators, casts, arrays, constants, termination and the sticky stop — exact spans and messages (§2–§11 outside the composites).
+tests/test_sema_valid.c | Sema unit test, own main: the annotated §15 example program passes stage 3 with zero diagnostics.
+tests/test_sema_structs.c | Sema unit tests, own main: every §4.6 struct rule — accept paths plus exact spans and messages of every rejection.
+tests/test_sema_unions.c | Sema unit tests, own main: every §4.7 union rule — accept paths plus exact spans and messages of every rejection.
+tests/test_sema_sizeof.c | Sema unit tests, own main: every §8.8 size_of rule — accepted forms plus exact spans and messages of every rejection.
+tests/test_parser.c | Parser unit tests, own main: declarations, types, structs, statements, lvalues — node shapes, spans, arena use.
+tests/test_parser_expr.c | Parser unit tests, own main: the §8.1 precedence ladder, primaries, unary/casts, calls, struct/array literals, size_of forms and the const-initializer subset.
+tests/test_parser_errors.c | Parser unit tests, own main: exact error positions and messages, sticky stop, spans, nesting/chain limits, arena accounting and the §15 example.
+docs/architecture.md | Pipeline, the src/ module layout across the stage files, error reporting, target abstraction, self-hosting note.
+src/codegen.h | Stage 4 public interface: codegen_set_sema publishes the stage 3 layout-fact rows for the run; the Target descriptor (ABI facts) and the container-writer interfaces also live here.
