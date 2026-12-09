@@ -58,3 +58,6 @@ T57 Composite-alignment byte-pattern unit tests (files: tests/test_codegen_align
 T58 UEFI runtime check for stack args and alignment (files: tests/uefi_main.pomeha, tools/uefi_check.sh)
 T59 Split codegen.c: layout area out (files: src/codegen.c, src/codegen_internal.h, src/codegen_layout.c)
 T60 Split sema.c: layout area out (files: src/sema.c, src/sema_internal.h, src/sema_layout.c)
+T61 Codegen consumes sema layout facts (files: src/codegen_layout.c, docs/backend.md, src/codegen.h, src/main.c)
+T62 Composite overflow checks in sema (files: src/sema_layout.c, tests/test_sema_limits.c, tools/limits_check.sh)
+T63 --dump-ast deep-type regression (files: tools/dumpast_check.sh)

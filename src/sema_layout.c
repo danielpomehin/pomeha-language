@@ -96,6 +96,19 @@ static void type_size_align(Sema *sm, const Type *t, u32 *size, u32 *align)
     }
 }
 
+/* Placement alignment of one field or member (syntax.md §4.6/§4.7): a
+   composite type (a struct, a union, or an array of them) is placed at
+   alignment 8, whatever the composite's own alignment; its size and the
+   stride of its elements stay the composite's own. The written type tree
+   decides: array layers are stripped, and a remaining named type is a
+   composite (pointers keep their own 8). */
+static u32 field_place_align(const Type *t, u32 natural)
+{
+    while (t->kind == TY_ARRAY)
+        t = t->u.arr.elem;
+    return (t->kind == TY_NAMED && natural < 8) ? 8 : natural;
+}
+
 /* Compute the layout facts of one struct (syntax.md §4.6): fields in
    declaration order, each at its natural alignment (1/2/4/8 by primitive
    width, 8 for pointers and composites); struct alignment is the max
@@ -140,6 +153,7 @@ int struct_layout(Sema *sm, SemaStruct *st, Span sp)
             fail_static(sm, sp, "struct type too large");
             return 0;
         }
+        fa = field_place_align(f->ty, fa);
         if (fa > align)
             align = fa;
         {
@@ -239,6 +253,10 @@ int union_layout(Sema *sm, SemaStruct *st, Span sp)
             fail_static(sm, sp, "struct type too large");
             return 1;
         }
+        /* the member's placement alignment (field_place_align): its
+           contribution to the union alignment (syntax.md §4.6/§4.7),
+           so the row's align stays the max over the recorded facts */
+        fa = field_place_align(f->ty, fa);
         st->members[i].name = f->name;
         st->members[i].ty = f->ty;
         st->members[i].size = fs;

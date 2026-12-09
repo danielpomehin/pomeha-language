@@ -422,6 +422,8 @@ static int cmd_build(const char *path, const char *outpath, const Target *tgt,
         return 1;
     }
     codegen_init(&cg, prog, tgt, src);
+    /* stage 4 consumes the sema layout-fact rows (backend.md §2) */
+    codegen_set_sema(sm.stbl, sm.nstbl);
     if (codegen_run(&cg)) {
         fprintf(stderr, "error: %s\n", cg.err_msg);
         free(src);

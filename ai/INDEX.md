@@ -5,25 +5,25 @@ README.md | 122L 6K | Project overview: priorities, language summary with exampl
 build.sh | 40L 1K | POSIX sh: builds src/*.c into build/pomeha; test mode builds each tests/test_*.c with src/*.c except main.c, runs them, exits nonzero on any failure.
 docs/architecture.md | 112L 9K | Pipeline, the implemented src/ module layout (with the folded design modules), error reporting, target abstraction, self-hosting note.
 docs/ast.md | 394L 41K | AST node and token design v0.4: kinds, fixed C11 layouts, memory model; EX_SIZE_OF: sema validates operand, codegen folds size.
-docs/backend.md | 140L 16K | Backend (locked v0.1): direct x86_64 machine-code emission, pipeline, instruction encoding, register policy, ABI abstraction, UEFI PE32+ target (section 6), Linux ELF64 target (section 7), non-goals.
+docs/backend.md | 142L 16K | Pipeline section: stage 4 consumes the sema layout-fact rows; bytes identical; formula is the no-rows fallback.
 docs/selfhosting.md | 218L 37K | Self-hosting design and porting plan: language needs of the compiler, additions A1-A4, porting order, section 8 review items D1-D8 with recorded outcomes (resolved 2026-12-06).
 docs/syntax.md | 708L 51K | Language spec pomeha v0.4: lexical syntax, types with struct (4.6) and union (4.7), bindings, expressions, size_of (8.8), section 13 record.
 docs/testing.md | 47L 4K | Test layers (unit, UEFI, Linux, corpus), real directory layout, how to add and run tests, check.sh chain.
 src/codegen.c | 2520L 89K | Stage 4 x86_64 emitter: encoder, per-run state cg, fixups, expression and function emission; composite layout lives in codegen_layout.c.
-src/codegen.h | 240L 12K | Stage 4 interface: codegen entry points, target descriptors, image writers, union emission helpers and rules (member offset 0, zero-then-store).
+src/codegen.h | 250L 13K | Declares codegen_set_sema: publishes stage 3 layout-fact rows to stage 4 for the run.
 src/codegen_internal.h | 137L 6K | Stage 4 internal interface: capacity macros, view types, CGState cg, cg_src, fail, align_to, ty_new/ty_prim/ty_ptr, ty_of_ast.
-src/codegen_layout.c | 298L 11K | Composite layout area: ty_of_ast type views, cg_member_layout, cg_union_size, cg_union_align, private helpers cg_src, cg_named_decl, cg_field_align, struct_by_name.
+src/codegen_layout.c | 366L 13K | ty_of_ast, cg_member_layout, cg_union_size/cg_union_align consume sema rows via sema_row_of; formulas stay as the single no-rows fallback.
 src/elf.c | 166L 7K | ELF64 SysV image writer for the Linux target: descriptor values, header-page layout, one fixup patch pass, static ABS64, explicit errors, zero dependencies.
 src/lexer.c | 309L 10K | Stage 1 lexer: 23 reserved words including union per syntax.md v0.3 §3, exact match before identifier classification, sticky first-error stop.
 src/lexer.h | 95L 4K | Stage 1 interface: TK_UNION in the fixed keyword order; TokenKind numbers 56; static assert TK_EOF == 55.
-src/main.c | 473L 15K | Compiler driver: build mode with --target uefi or linux, runs the pipeline stages, writes the PE32+ or ELF64 image; usage and unknown-target errors.
+src/main.c | 475L 15K | cmd_build passes sm.stbl/sm.nstbl to codegen_set_sema between codegen_init and codegen_run.
 src/parser.c | 1774L 51K | Recursive-descent v0.4 parser over the token array: expression ladder, size_of(T) primary, lvalue rule, const-initializer subset, sticky first error.
 src/parser.h | 234L 11K | Stage-2 interface: Arena, token/AST arenas, Type/Expr/Stmt/Decl node layouts with EX_SIZE_OF, pinned sizes, parser entry points.
 src/pe.c | 293L 12K | UEFI descriptor values and PE32+ writer: layout, one fixup patch pass, .reloc when ABS64 exists, image serialization.
 src/sema.c | 2336L 76K | Stage-3 semantic checks: name resolution, constants, expression typing, statements, union literal and member checks, size_of; layout lives in sema_layout.c.
 src/sema.h | 306L 17K | Sema interface: struct and union layout-fact rows, union check entry points, size_of check entry point and rule set (ast.md §5).
 src/sema_internal.h | 137L 4K | Stage-3 shared file-static internals: first-error recording and err_buf helpers, slice_eq, name_is, check_type context enum and layout prototypes.
-src/sema_layout.c | 274L 9K | Composite layout area: struct and union resolution, type_size_align, struct field-offset accumulation, union layout facts and union size, sema_check_union_decl.
+src/sema_layout.c | 292L 10K | Composite layout area: struct and union resolution, type_size_align, struct field-offset accumulation, union layout facts and union size, sema_check_union_decl. (outdated: the file was edited after this summary was written)
 tests/linux_main.pomeha | 17L 1K | Linux integration sample: main returns i32 40+2 computed at run time; expected exit code 42 in a comment.
 tests/selfhost/corpus/a1_struct_decl.pomeha | 41L 2K | Corpus program: struct declarations with primitive, pointer, array and nested fields, full initializers, field access and assignment; expected Linux exit code 0.
 tests/selfhost/corpus/a1_struct_errors.pomeha | 101L 3K | Corpus of 11 struct error cases with exact stderr texts; case 1 active, the rest commented out.
@@ -44,9 +44,12 @@ tests/test_parser.c | 1691L 68K | Parser unit tests for the v0.4 grammar: node s
 tests/test_parser_union.c | 639L 22K | Parser unit tests for unions: member type shapes, literals, field access, exact parser error spans and messages.
 tests/test_pe.c | 292L 10K | Unit tests for the PE32+ writer: headers, section layout, ABS64 patch value, .reloc blocks (sorted sites, padding, directory 5), repeated writes, error messages.
 tests/test_sema.c | 1583L 72K | test_structs, test_unions and test_size_of: accept paths plus exact spans and messages for every §4.6, §4.7 and §8.8 rejection.
+tests/test_sema_limits.c | 183L 6K | Unit tests for the composite size and offset limits: struct accumulation, union size, array bound, positioned errors, u32 boundary. (outdated: the file was edited after this summary was written)
 tests/uefi_main.pomeha | 45L 2K | UEFI integration sample: 42 store, sum7 stack-argument call, run-time composite alignment offsets at documented fixed addresses.
 tools/check.sh | 1L 1K | Full check chain: build.sh test, then tools/linux_check.sh, tools/corpus_check.sh and tools/uefi_check.sh; stops at the first failure.
 tools/corpus_check.sh | 63L 2K | Builds the compiler, then compiles every tests/selfhost/corpus/a[2-9]_*.pomeha for Linux (run, exit 0) and UEFI (compile); stops at the first failure.
+tools/dumpast_check.sh | 75L 3K | Deep-type --dump-ast regression check: builds via build.sh, dumps a 100-star pointer-type source, requires exit 0 and capped output.
+tools/limits_check.sh | 17L 1K | Builds tests/test_sema_limits.c with src/*.c except main.c, same cc invocation as build.sh test mode, runs it, nonzero on failure.
 tools/linux_check.sh | 45L 2K | Linux integration check: builds the compiler, compiles tests/linux_main.pomeha with --target linux, makes it executable, runs it natively, requires exit code 42.
 tools/uefi_check.sh | 116L 5K | UEFI integration check: builds and boots QEMU+OVMF, pmemsave-polls three result addresses, byte-compares each, nonzero exit on mismatch.
 

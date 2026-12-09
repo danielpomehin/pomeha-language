@@ -2,11 +2,15 @@
    of codegen.c (T59). ty_of_ast builds the derived type views of
    primitives, pointers, arrays and struct/union types; cg_member_layout
    and the public cg_union_size / cg_union_align compute the Decl-only
-   union layout facts (codegen.h §union emission). The state and helpers
-   they consume (cg, the view types, ty_new/ty_prim/ty_ptr, fail,
-   align_to) are defined in codegen.c and declared in codegen_internal.h;
-   the public interface stays codegen.h. No emission lives here: the
-   split changes no emitted byte. */
+   union layout facts (codegen.h §union emission). Composite sizes and
+   alignments are consumed from stage 3's recorded layout-fact rows
+   (sema.h SemaStruct, published by codegen_set_sema, T61); the struct
+   and union formulas below are the single fallback home for runs without
+   rows (host unit tests over hand-built ASTs) — no second copy in
+   ty_of_ast. The state and helpers they consume (cg, the view types,
+   ty_new/ty_prim/ty_ptr, fail, align_to) are defined in codegen.c and
+   declared in codegen_internal.h; the public interface stays codegen.h.
+   No emission lives here: consumption changes no emitted byte. */
 
 #include "codegen.h"
 #include "codegen_internal.h"
@@ -29,8 +33,9 @@ static CGStruct *struct_by_name(Codegen *g, Slice name)
    computed from a resolved union declaration's Field array — alignment is
    the maximum member alignment, size the largest member size rounded up
    to it. Member sizes and alignments come out of the struct field rule
-   (ast.md §4.6, §7.1), the same formula the view branch of ty_of_ast
-   applies; named member types resolve through the struct table collect_tops
+   (ast.md §4.6, §7.1), the rule the view branch of ty_of_ast consumes
+   from the sema rows (T61) and falls back to here; named member types
+   resolve through the struct table collect_tops
    filled for this run (cg_src mirrors the run's source bytes for the name
    comparison). Both helpers return 0 for anything that is not a union
    declaration; a valid union never yields alignment 0. ---- */
@@ -41,6 +46,34 @@ const u8 *cg_src;   /* the running source bytes, for member-name
 static u32 cg_layout_depth;   /* union-nesting guard: value cycles through
                                  structs and unions are checker-rejected
                                  (ast.md §7.1), the cap is fail-fast insurance */
+
+/* ---- stage 3's layout facts (T61, sema.h SemaStruct): the rows of the
+   current run, published by the host through codegen_set_sema before
+   codegen_run (main.c: sema has already passed, architecture.md §1).
+   NULL/0 = stage 4 runs without sema rows (host unit tests over hand-built
+   ASTs): every consumer below falls back to the formulas of this file —
+   one home, no per-caller copies. Rows are keyed by their resolved Decl
+   pointer: sema and codegen both hold the Program's own Decl addresses,
+   so identity is exact and no name comparison is needed. ---- */
+
+static const SemaStruct *sem_rows;   /* rows of this run, or NULL */
+static u32 sem_nrows;
+
+void codegen_set_sema(const SemaStruct *rows, u32 nrows)
+{
+    sem_rows = rows;
+    sem_nrows = nrows;
+}
+
+/* Row of one resolved struct or union declaration, or NULL. */
+static const SemaStruct *sema_row_of(const Decl *d)
+{
+    u32 i;
+    if (!sem_rows || !d) return NULL;
+    for (i = 0; i < sem_nrows; i++)
+        if (sem_rows[i].decl == d) return &sem_rows[i];
+    return NULL;
+}
 
 static const Decl *cg_named_decl(const Type *t)
 {
@@ -69,7 +102,9 @@ static u32 cg_field_align(const Type *t, u32 natural)
 }
 
 /* size and alignment of one member type by the struct field rule; returns
-   1 when the type cannot be laid out (unknown name, oversized array) */
+   1 when the type cannot be laid out (unknown name, oversized array).
+   Composite members consume the sema row's recorded totals (T61); the
+   recursion below is the no-rows fallback. */
 static int cg_member_layout(const Type *t, u64 *size, u32 *align, u32 depth)
 {
     static const u8 wa[9] = { 1, 1, 2, 4, 8, 1, 2, 4, 8 };  /* the ty_prim
@@ -94,6 +129,14 @@ static int cg_member_layout(const Type *t, u64 *size, u32 *align, u32 depth)
     case TY_NAMED: {
         const Decl *d = cg_named_decl(t);
         if (!d || d->kind != DE_STRUCT) return 1;
+        {
+            const SemaStruct *row = sema_row_of(d);
+            if (row) {
+                *size = row->size;
+                *align = row->align;
+                return 0;
+            }
+        }
         if (d->is_union) {
             u32 a;
             u64 s = 0;
@@ -142,6 +185,10 @@ u64 cg_union_size(const Decl *u)
     u32 i;
     if (!u || u->kind != DE_STRUCT || !u->is_union)
         return 0;
+    {
+        const SemaStruct *row = sema_row_of(u);
+        if (row) return row->size;
+    }
     for (i = 0; i < u->u.strct.nfields; i++) {
         u64 fs;
         u32 fa;
@@ -159,6 +206,10 @@ u32 cg_union_align(const Decl *u)
     u32 i;
     if (!u || u->kind != DE_STRUCT || !u->is_union)
         return 0;
+    {
+        const SemaStruct *row = sema_row_of(u);
+        if (row) return row->align;
+    }
     for (i = 0; i < u->u.strct.nfields; i++) {
         u64 fs;
         u32 fa;
@@ -206,15 +257,20 @@ const CGTyS *ty_of_ast(Codegen *g, const Type *t)
     case TY_NAMED: {
         /* Struct or union view, built once per declaration (syntax.md
            §4.6, ast.md §7.1): struct fields in declaration order at
-           natural alignment, struct alignment the max field alignment,
-           size rounded up to it; union members all at offset 0 per the
-           codegen.h §union emission rules. A self-reference through a
+           natural alignment; the shell's size and alignment are consumed
+           from the sema row of the declaration (T61) — sema records no
+           per-field offsets, so the field table keeps its own offset
+           accumulation over the member views; without rows the totals
+           come from cg_member_layout, the one formula home. Union
+           members all at offset 0 per the codegen.h §union emission
+           rules (their totals via cg_union_size / cg_union_align, which
+           consume the row the same way). A self-reference through a
            pointer sees the memoized shell (pointers are 8 bytes
            regardless of the pointee); a value-field cycle is an error the
            semantic stage reports first. */
         CGStruct *st = struct_by_name(g, t->u.name);
         CGTyS *shell;
-        u32 off = 0, align = 1, i;
+        u32 off = 0, i;
         if (!st)
             return fail(g, "internal: unknown struct type"), NULL;
         if (st->view)
@@ -285,10 +341,22 @@ const CGTyS *ty_of_ast(Codegen *g, const Type *t)
             cf->off = off;
             cf->ty = fv;
             off += fs;
-            if (fa > align) align = fa;
         }
-        shell->t.width = align_to(off, align);
-        shell->t.align = align;
+        {
+            const SemaStruct *row = sema_row_of(st->decl);
+            if (row) {
+                shell->t.width = row->size;
+                shell->t.align = row->align;
+            } else {
+                u64 fs;
+                u32 fa;
+                if (cg_member_layout(t, &fs, &fa, 0))
+                    return fail(g, "internal: struct layout unavailable"),
+                           NULL;
+                shell->t.width = (u32)fs;
+                shell->t.align = fa;
+            }
+        }
         st->state = 2;
         return shell;
     }
