@@ -29,7 +29,6 @@ tests/selfhost/corpus/a3_sizeof.pomeha | Corpus program: size_of facts for primi
 tests/selfhost/corpus/a4_call_args.pomeha | Runnable corpus: calls with 5-9 arguments (stack arguments), nested calls in arguments, recursion, calls inside struct and array initializers; main returns 0 when all pass.
 tests/selfhost/corpus/a5_const_wide.pomeha | Runnable corpus: constant folding with intermediates far above 64 bits inside the 512-bit range; checks the exact final values.
 tests/selfhost/corpus/a6_composite_align.pomeha | Runnable corpus: composite fields and members align to 8 (syntax.md 4.6/4.7): size_of results and field offsets through address arithmetic.
-tests/test_codegen.c | Codegen unit tests: min/rich/fold/narrow/struct/nest/arr, union literal, member-access and chain byte-pattern cases, folded size_of operand sizes on both targets.
 tests/test_elf.c | Host tests with own main for elf.c: ELF and program header fields, section layout, fixup resolution incl. ABS64, explicit section 7 error paths.
 tests/test_lexer.c | Host lexer unit tests: 14-keyword test, union exact-match and declaration cases, smoke source covering all 56 kinds, EOF span.
 tests/test_parser.c | Parser unit tests for the v0.4 grammar: node shapes, spans, exact errors, sticky stop; size_of (8.8) forms, positions, rejections.
