@@ -137,7 +137,7 @@ int union_layout(Sema *sm, SemaStruct *st, Span sp);
 
 /* ---- internals shared across the stage files (auto-added by the split) ---- */
 
-typedef struct { u32 *limbs; u32 n; int32_t sign; } Big;
+typedef struct { u32 *limbs; u32 n; int32_t sign; } Big;   /* magnitude LE u32 limbs, trimmed; zero is sign 0 */
 
 typedef struct { Big *v; u8 is_bool; const Type *ty; } CVal;
 

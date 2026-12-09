@@ -10,7 +10,6 @@
 #include <stddef.h>   /* NULL: freestanding header, no library functions */
 #include "sema.h"
 #include "sema_internal.h"
-   /* magnitude LE, trimmed */
 
 static Big *big_new(Sema *sm, u32 limbs, Span sp)
 {
