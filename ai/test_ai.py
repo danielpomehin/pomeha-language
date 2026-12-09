@@ -673,6 +673,186 @@ class WaveTest(unittest.TestCase):
         self.assertEqual(mod.summarize_name(), "ai/summaries/T0-s2.txt")
 
 
+    # ---- hygiene: dry runs, rollback, skipped checks, health, compact -------------
+
+    def prepare_applied_wave(self, **kw):
+        """Plan T1, save its patch, integrate it (patch applied, checks passed)."""
+        self.setup_project(**kw)
+        self.run_next_until_applied(apply=False)
+        r = self.tool("integrate", answers=["y", "y"])
+        self.assertEqual(r.returncode, 0, r.stdout)
+
+    def test_integrate_dry_run_changes_nothing(self):
+        self.setup_project()
+        self.run_next_until_applied(apply=False)
+        r = self.tool("integrate", "--dry-run")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("Dry run", r.stdout)
+        self.assertIn("src/app.py", r.stdout)
+        self.assertIn("print('v1')", self.read("src/app.py"))
+        self.assertIsNone(self.state())
+
+    def test_done_dry_run_changes_nothing(self):
+        self.prepare_applied_wave()
+        before = self.git("status", "--porcelain").stdout
+        r = self.tool("done", "--dry-run")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("Dry run", r.stdout)
+        self.assertIn("would be skipped", r.stdout)
+        self.assertTrue((self.repo / "ai" / "TASKS.md").exists())
+        self.assertEqual(self.git("status", "--porcelain").stdout, before)
+
+    def test_done_dry_run_refuses_when_not_applied(self):
+        self.setup_project()
+        self.run_next_until_applied(apply=False)
+        r = self.tool("done", "--dry-run")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("not applied", r.stdout + r.stderr)
+
+    def test_rollback_undoes_applied_wave(self):
+        self.prepare_applied_wave()
+        self.assertIn("v2", self.read("src/app.py"))
+        r = self.tool("rollback", "--dry-run")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("v2", self.read("src/app.py"))
+        r = self.tool("rollback")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("v1", self.read("src/app.py"))
+        self.assertFalse((self.repo / "ai" / "summaries" / "T1.txt").exists())
+        self.assertIsNone(self.state())
+        self.assertTrue((self.repo / "ai" / "patches" / "T1.patch").exists())
+        r = self.tool("rollback")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("nothing to roll back", r.stdout + r.stderr)
+
+    def test_rollback_refuses_after_later_edit(self):
+        self.prepare_applied_wave()
+        self.write("src/app.py", "def main():\n    print('edited by hand')\n")
+        r = self.tool("rollback")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("edited by hand", self.read("src/app.py"))
+        self.assertTrue((self.repo / "ai" / "summaries" / "T1.txt").exists())
+
+    def test_skipped_check_is_reported_not_failed(self):
+        self.write("check_skip.py", "import sys\nprint('qemu missing')\nsys.exit(77)\n")
+        self.git("add", "-A")
+        self.setup_project(test_cmd="python check_skip.py")
+        self.run_next_until_applied(apply=False)
+        r = self.tool("integrate", answers=["y", "y"])
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertIn("SKIPPED", r.stdout)
+        self.assertIn("NOT VERIFIED", r.stdout)
+        self.assertEqual(self.state()["skipped"], ["python check_skip.py"])
+        st = self.tool("status")
+        self.assertIn("NOT VERIFIED", st.stdout)
+        r = self.tool("done")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertIn("NOT VERIFIED", self.read("ai/LOG.md"))
+
+    def test_missing_command_is_a_clean_failure(self):
+        self.setup_project(test_cmd="no_such_tool_xyz --flag")
+        self.run_next_until_applied(apply=False)
+        r = self.tool("integrate", answers=["y", "y"])
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn("command not found: no_such_tool_xyz", r.stdout)
+        self.assertIn("v1", self.read("src/app.py"))  # rolled back as for any failed check
+
+    def test_status_health_finds_state_problems(self):
+        self.setup_project()
+        (self.repo / "ai" / "TASKS.md").unlink()
+        self.write("ai/LOG.md", "T5 something\n")
+        self.write("ai/summaries/base.txt", "src/app.py | demo\nREADME.md | d\ncheck_ok.py | c\n"
+                   "check_fail.py | c\nold/gone.py | removed file\n")
+        self.write("README.md", "# Demo\n\nSee `docs/missing.md` and `src/app.py` and `build/out.bin`.\n")
+        r = self.tool("status")
+        self.assertIn("counter.txt is 0 but LOG.md already lists T5", r.stdout)
+        self.assertIn("old/gone.py", r.stdout)
+        self.assertIn("docs/missing.md", r.stdout)
+        self.assertNotIn("src/app.py (in", r.stdout)
+        self.assertNotIn("build/out.bin", r.stdout)
+
+    def test_status_health_ok_when_clean(self):
+        self.setup_project()
+        (self.repo / "ai" / "TASKS.md").unlink()
+        r = self.tool("status")
+        self.assertIn("Health: OK", r.stdout, r.stdout)
+
+    def test_clean_removes_packs_and_caches(self):
+        self.setup_project()
+        self.tool("next")
+        self.assertTrue(list((self.repo / "ai" / "_packs").glob("*.zip")))
+        (self.repo / "ai" / "__pycache__").mkdir()
+        (self.repo / "ai" / "__pycache__" / "x.pyc").write_bytes(b"x")
+        r = self.tool("clean")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertFalse(list((self.repo / "ai" / "_packs").glob("*.zip")))
+        self.assertFalse((self.repo / "ai" / "__pycache__").exists())
+
+    def test_done_cleans_obsolete_packs(self):
+        self.prepare_applied_wave()
+        self.assertTrue(list((self.repo / "ai" / "_packs").glob("*.zip")))
+        self.assertEqual(self.tool("done").returncode, 0)
+        self.assertFalse(list((self.repo / "ai" / "_packs").glob("*.zip")))
+
+    def test_compact_folds_log_and_summaries(self):
+        self.setup_project()
+        (self.repo / "ai" / "TASKS.md").unlink()
+        self.write("ai/LOG.md", "".join(f"T{i} task {i} (files: a.c)\n" for i in range(1, 61)) + "! keep me\n")
+        self.write("ai/summaries/T7.txt", "src/app.py | newer text\nold/gone.py | stale\n")
+        self.write("ai/counter.txt", "60")
+        r = self.tool("compact")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        log = self.read("ai/LOG.md")
+        self.assertIn("T1-T10 (compacted): task 1; task 2", log)
+        self.assertIn("T60 task 60 (files: a.c)", log)
+        self.assertNotIn("T5 task 5", log)
+        self.assertIn("! keep me", log)
+        self.assertEqual(len([ln for ln in log.splitlines() if ln.startswith("T") and "compacted" not in ln]), 40)
+        self.assertFalse((self.repo / "ai" / "summaries" / "T7.txt").exists())
+        base = self.read("ai/summaries/base.txt")
+        self.assertIn("src/app.py | newer text", base)  # a later file overrides base
+        self.assertNotIn("old/gone.py", base)
+        r = self.tool("compact")
+        self.assertIn("nothing to compact", r.stdout)
+
+    def test_compact_refuses_with_active_plan(self):
+        self.setup_project()
+        r = self.tool("compact")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("no plan is active", r.stdout + r.stderr)
+
+    def test_plan_staleness_warnings(self):
+        self.setup_project()
+        self.write("ai/counter.txt", "5")
+        self.write("ai/TASKS.md", "# Wave 1\n\n## T3 Fix crash in app\nFiles: src/app.py\nRead:\n"
+                   "Do: edit `src/nowhere.py` and src/app.py.\nCheck: -\n")
+        os.utime(self.repo / "ai" / "TASKS.md", (1000000000, 1000000000))
+        r = self.tool("next")
+        self.assertIn("T3: ids are not above counter.txt (T5)", r.stdout)
+        self.assertIn("T3 looks like a bug fix but has no Check", r.stdout)
+        self.assertIn("T3: Do names src/nowhere.py, which does not exist", r.stdout)
+        self.assertIn("T3: src/app.py changed after the plan was written", r.stdout)
+
+    def test_archives_carry_a_digest(self):
+        self.setup_project()
+        self.write("ai/counter.txt", "0")
+        self.tool("next")
+        with zipfile.ZipFile(self.repo / "ai" / "_packs" / "T1.zip") as z:
+            d = z.read("ai/DIGEST.md").decode()
+        self.assertIn("Task counter: T0", d)
+        self.assertIn("Plan: NOW wave 1 of 1: T1", d)
+        self.assertIn("Checks after every wave (ai/test.cmd): python check_ok.py", d)
+
+    def test_audit_archive_lists_doc_drift(self):
+        self.setup_project()
+        (self.repo / "ai" / "TASKS.md").unlink()
+        self.write("README.md", "# Demo\n\nSee `tools/gone.sh`.\n")
+        r = self.tool("audit")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        with zipfile.ZipFile(self.repo / "ai" / "_packs" / "audit-1.zip") as z:
+            self.assertIn("tools/gone.sh", z.read("DRIFT.txt").decode())
+
+
 class UnitTest(unittest.TestCase):
     """Pure-function tests of ai.py (no repository needed)."""
 
@@ -712,6 +892,12 @@ class UnitTest(unittest.TestCase):
             self.assertTrue(backlog.startswith("## Backlog"))
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_path_tokens_picks_only_repository_paths(self):
+        t = self.ai.path_tokens("Run `sh build.sh test` in `src/app.py`, see `docs/guide.md` and `tools/`, "
+                                "`.pomeha`, `https://x.org/a.md`, `a|b`, `build/out.bin`, `read/write`, `x.c`.\n"
+                                "```\n`in/fence.c`\n```\n")
+        self.assertEqual(t, ["src/app.py", "docs/guide.md", "tools/", "x.c"])
 
 
 if __name__ == "__main__":

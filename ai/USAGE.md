@@ -23,7 +23,19 @@ The first rounds initialize and plan: the AI fills `PROJECT.md` first (from the 
 
 `done` commits the wave: the files changed by the wave patches and by `fix.patch` (if any), plus the bookkeeping files it touched (`ai/LOG.md`, `ai/TASKS.md` or its deletion, `ai/INDEX.md`, `ai/counter.txt`, `ai/history/<wave>/`, and `ai/BACKLOG.md` when the plan finished). It never uses `git add -A`; anything else you have in the working tree stays unstaged. If the git commit itself fails, the wave patches are kept in `ai/history/<wave>/patches/` until you have committed manually.
 
-`python ai/ai.py status` prints a short overview without building anything: archived waves, the current plan and its tasks with patch states, files without summaries, and any pending failure or fix state.
+`python ai/ai.py status` prints a short overview without building anything: archived waves, the current plan and its tasks with patch states, files without summaries, any pending failure or fix state, and a health check. The health check reports: `counter.txt` behind `LOG.md` or `ai/history`, summary lines for files that no longer exist, paths named in project docs (`*.md`) that do not exist, patches or `state.json` left without a plan, Python caches in `ai/`, and a log or summaries folder that has grown long. It prints `Health: OK` when none apply.
+
+## Preview, undo, tidy
+
+- `python ai/ai.py integrate --dry-run` and `done --dry-run` show what would be applied, run, archived and committed, and change nothing.
+- `python ai/ai.py rollback [--dry-run]` undoes the applied patches of the current wave (`fix.patch` first) before `done`. It refuses, and changes nothing, if later edits touch the same lines. The patch files stay in `ai/patches`, so you can send a corrected one and run `integrate` again. After `done` the wave is committed: undo it with `git revert`.
+- `python ai/ai.py clean` deletes `ai/_packs` and Python caches in `ai/`. `done` does this automatically.
+- `python ai/ai.py compact` (only with no active plan) folds old `LOG.md` task lines into one line per ten tasks (the newest 40 stay as they are) and merges all summary files into `ai/summaries/base.txt`, dropping lines for deleted files. Commit the result yourself.
+- Every archive for the AI contains `ai/DIGEST.md`, a one-page state generated on the spot, so a worker does not need the whole log.
+
+## Checks that cannot run here
+
+A command in `ai/test.cmd` or a `Check:` line that exits with code 77 is reported as SKIPPED, not as a failure and not as a pass: the output says `NOT VERIFIED`, `status` keeps saying it, and `done` writes a `! wave N: NOT VERIFIED ...` line into `LOG.md`. Use it in check scripts for a missing tool (for example no QEMU). A command that does not exist at all is an ordinary failure (`command not found`).
 
 ## Fixing a failed integration
 
@@ -36,6 +48,10 @@ If a patch does not apply at all: send the `next` output and the patch to a chat
 ## Audit
 
 After a few waves, step back and audit: `python ai/ai.py audit` works only when no `ai/TASKS.md` is active (plan finished or replanned). It packs the whole project into one or more `audit-<n>.zip` archives (same chunking as initialization). The auditor changes no code and sends no patch. It compares README and docs with the code, looks for crashes, unhandled limits and missing tests, finds tests and check scripts that skip existing cases, and compares `BACKLOG.md` with the goals in `PROJECT.md`. Its findings come ordered by severity, each with file, evidence and a one-line backlog entry, marked "verified by reading" or "suspected". You decide which entries go into `BACKLOG.md`: copy the approved lines in yourself. `next` suggests an audit after every 5 archived waves.
+
+## Plan staleness warnings
+
+`next` and `status` warn (they do not block) when a plan looks stale: a task id that is not above `counter.txt`, a file of the first wave that changed after `TASKS.md` was written, a path named in `Do` that does not exist and is not created by the plan, and a bug-fix task (title starting with Fix/Bug/Repair/Regression) without a `Check:`. When a warning means the task no longer fits, run `replan`.
 
 ## What the tooling enforces
 

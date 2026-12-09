@@ -6,7 +6,7 @@ The human only runs scripts, answers your questions and moves files. You own ana
 Reading order:
 1. `PROMPT.md` (your role and output)
 2. `META.md` (ids and output file names for this run)
-3. `ai/PROJECT.md` (if present), `ai/INDEX.md` (path | lines and KB | summary), `ai/BACKLOG.md`, `ai/LOG.md` (if present)
+3. `ai/DIGEST.md` (one-page state: counter, last waves, plan, checks, health), `ai/PROJECT.md` (if present), `ai/INDEX.md` (path | lines and KB | summary), `ai/BACKLOG.md`, `ai/LOG.md` (if present)
 4. Only the other files that are present in the archive and relevant to your role.
 
 Rules:

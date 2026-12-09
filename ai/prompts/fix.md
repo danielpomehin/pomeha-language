@@ -8,5 +8,6 @@ Do:
 3. Change only what is needed. Output ONE patch (file name in META.md), in exactly ONE of these two modes (META.md says which):
    - Fix mode (output is `fix.patch`): the patches in the archive are already applied; patch against the current files in this archive.
    - Replace mode (output is `merged.patch` and REPLACES the failed patch): the wave patch failed its checks after integration and was rolled back, so the base files in this archive are the state BEFORE the wave. Output ONE patch that contains ALL changes of the wave's task patches plus your fixes, merged like the Integrator role does (resolve conflicts between tasks minimally). Do not apply the failed patch yourself and do not output `fix.patch`: `python ai/ai.py integrate` applies your single patch.
+3a. If the cause is a real bug in the code and a test file is in the archive and allowed, extend it with a test that fails without your fix; if no test file is available, say in the last lines which test is missing.
 4. If the role of a file changed, add the summaries file named in META.md (format in ai/README.md); otherwise do not create it.
 5. After the patch, at most 5 lines: root cause, which task introduced it, anything you could not verify.

@@ -29,11 +29,23 @@ fail() {
     exit 1
 }
 
+# Exit 77 = skipped (the ai/ workflow reports it as "NOT VERIFIED", not as a pass).
+# Set UEFI_REQUIRED=1 to make a missing QEMU or OVMF a failure instead.
+skip() {
+    if [ "${UEFI_REQUIRED:-0}" = 1 ]; then
+        fail "$1"
+    fi
+    echo "uefi_check: SKIPPED: $1" >&2
+    exit 77
+}
+
 # OVMF firmware: OVMF_FD overrides, else the first of the usual locations
 # (docs/testing.md boots with -bios OVMF.fd).
 OVMF=${OVMF_FD:-}
 if [ -z "$OVMF" ]; then
-    for f in OVMF.fd /usr/share/OVMF/OVMF.fd /usr/share/ovmf/OVMF.fd \
+    for f in OVMF.fd /usr/share/edk2/x64/OVMF.4m.fd /usr/share/edk2/x64/OVMF.fd \
+             /usr/share/edk2/x64/OVMF_CODE.4m.fd /usr/share/edk2/x64/OVMF_CODE.fd \
+             /usr/share/OVMF/OVMF.fd /usr/share/ovmf/OVMF.fd \
              /usr/share/OVMF/OVMF_CODE.fd /usr/share/qemu/OVMF.fd \
              /usr/share/edk2-ovmf/x64/OVMF.fd; do
         if [ -f "$f" ]; then
@@ -43,10 +55,10 @@ if [ -z "$OVMF" ]; then
     done
 fi
 if [ -z "$OVMF" ] || [ ! -f "$OVMF" ]; then
-    fail "OVMF firmware not found; set OVMF_FD=/path/to/OVMF.fd"
+    skip "OVMF firmware not found; set OVMF_FD=/path/to/OVMF.fd"
 fi
 command -v qemu-system-x86_64 >/dev/null 2>&1 ||
-    fail "qemu-system-x86_64 not found"
+    skip "qemu-system-x86_64 not found"
 
 # Build the compiler, then the image; both must succeed.
 ./build.sh || fail "build.sh failed"

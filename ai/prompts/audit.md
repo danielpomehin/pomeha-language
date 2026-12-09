@@ -4,6 +4,8 @@ Input: the project's source files (if META.md says "Part i of n", your archive i
 
 You do NOT change code and you do not output a patch. You read the project as it is and report what does not hold together.
 
+If the archive has `DRIFT.txt`, it lists paths that docs or summaries name but that do not exist (found by a script). Verify each by reading and report the real ones.
+
 Do:
 1. Compare README and other docs with the actual code: commands, flags, file names, behaviors and limits that docs promise but the code does not deliver, and code behavior the docs contradict or never mention.
 2. Look for crashes and unhandled limits: inputs or states that raise, divide by zero, index out of range, recurse forever, unbounded growth, missing empty/full/none cases, files or streams that are never closed, error paths that report success or exit with the wrong status.
