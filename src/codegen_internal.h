@@ -134,4 +134,87 @@ const CGTyS *ty_ptr(Codegen *g, const CGTyS *pointee);
 /* derived type view of one AST type, built lazily (codegen_layout.c) */
 const CGTyS *ty_of_ast(Codegen *g, const Type *t);
 
+
+/* ---- internals shared across the stage files (auto-added by the split) ---- */
+
+/* ---- emission ---- */
+
+#define TOFF(g) ((g)->sec[SEC_TEXT].used)
+
+/* Frame, from RSP upward (docs/backend.md §4): outgoing call area, locals,
+   temp slots. cg.outbytes is known only after the pre-pass, which then
+   shifts every local by it (emit_fn). */
+#define TMP_OFF(t) (cg.outbytes + cg.varbytes + 8u * (t))
+
+/* ---- the encoder: one helper per instruction form (backend.md §3.1) ----
+   Register operands are the 0..15 encodings; width is operand width in
+   bytes. REX.W covers 64-bit operands, REX.B/R/X the high register bits. */
+
+enum { ALU_ADD = 0, ALU_OR = 1, ALU_AND = 4, ALU_SUB = 5, ALU_XOR = 6, ALU_CMP = 7 };
+
+enum { CC_E = 0x94, CC_NE = 0x95, CC_L = 0x9C, CC_GE = 0x9D,
+       CC_LE = 0x9E, CC_G = 0x9F, CC_B = 0x92, CC_AE = 0x93,
+       CC_BE = 0x96, CC_A = 0x97 };
+
+enum { SH_SHL = 4, SH_SHR = 5, SH_SAR = 7 };
+
+enum { EXT_NONE = 0, EXT_Z = 1, EXT_S = 2 };
+
+extern const CGTyS *cg_pty_tbl[CG_MAX_PARAMS];
+extern u32 cg_nptys;
+
+void e8(Codegen *g, SecId s, u8 b);
+void e16(Codegen *g, SecId s, u16 v);
+void e32(Codegen *g, SecId s, u32 v);
+void e64(Codegen *g, SecId s, u64 v);
+u32 new_label(Codegen *g);
+void def_label(Codegen *g, u32 id, SecId s, u32 off);
+void rex(Codegen *g, SecId s, int w, int reg, int index, int rm);
+void alu_rr(Codegen *g, int op, int dst, int src, u32 width);
+void alu_ri(Codegen *g, int op, int dst, s32 imm, u32 width);
+void mov_rr(Codegen *g, int dst, int src, u32 width);
+void mov_ri(Codegen *g, int dst, u64 imm);
+void mov_rm(Codegen *g, int dst, int base, s32 disp, u32 width, int ext);
+void mov_rr_narrow(Codegen *g, int r, u32 width, int ext);
+void mov_mr(Codegen *g, int base, s32 disp, int src, u32 width);
+void mov_mi(Codegen *g, int base, s32 disp, u64 imm, u32 width);
+void lea_rm(Codegen *g, int dst, int base, s32 disp);
+void lea_ri(Codegen *g, int dst, int base, int index, int scale_log2, s32 disp);
+u32 lea_rip(Codegen *g, int dst, u32 label, u64 addend);
+u32 rip_access(Codegen *g, int reg, u32 label, u32 width, int ext, int store);
+void setcc(Codegen *g, int cc, int dst);
+void zext_byte(Codegen *g, int r);
+void jmp32(Codegen *g, u32 label);
+void jcc32(Codegen *g, int cc, u32 label);
+void call32(Codegen *g, u32 label);
+void ret_instr(Codegen *g);
+void sub_rsp(Codegen *g, u32 imm);
+void add_rsp(Codegen *g, u32 imm);
+void syscall_instr(Codegen *g);
+void imul_rr(Codegen *g, int dst, int src, u32 width);
+void div_rm(Codegen *g, int rm, int signed_div);
+void cqo(Codegen *g);
+void shift_cl(Codegen *g, int op, int rm, u32 width);
+void unary_rm(Codegen *g, int op, int rm, u32 width);
+void test_rr(Codegen *g, int a, int b);
+const CGField *field_view(Codegen *g, const CGTyS *st, Slice name);
+int is_foldable(const Expr *e);
+int fold_imm(Codegen *g, const Expr *e, const CGTyS *t, u64 *imm);
+int slice_is(Codegen *g, Slice s, const char *lit);
+int collect_tops(Codegen *g);
+CGVar *var_lookup(Codegen *g, Slice name);
+CGFn *fn_by_name(Codegen *g, Slice name);
+CGGlob *glob_by_name(Codegen *g, Slice name);
+const CGTyS *expr_type(Codegen *g, const Expr *e, const CGTyS *hint);
+u32 lvalue_size(Codegen *g, const Expr *e);
+u32 expr_size(Codegen *g, const Expr *e);
+int scan_block(Codegen *g, const Block *b, u32 *temps);
+int gen_value_reg(Codegen *g, const Expr *e, const CGTyS *hint, int r, u32 base);
+int gen_addr(Codegen *g, const Expr *e, int r, u32 base);
+int emit_call(Codegen *g, u32 fn_label, const Expr *args, u32 nargs, Slice callee_name, u32 base);
+int gen_member_init(Codegen *g, const Expr *e, const CGTyS *t, u32 off);
+int emit_fn(Codegen *g, u32 index);
+int emit_globals(Codegen *g);
+int emit_entry_stub(Codegen *g, u32 main_label);
+
 #endif /* POMEHA_CODEGEN_INTERNAL_H */

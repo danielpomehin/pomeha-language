@@ -1,6 +1,3 @@
-Continue splitting src/codegen.c (instruction encoding, then per-node emission areas), one area per task, until the remainder fits the task budget; plan each step from the refreshed INDEX.
-Continue splitting src/sema.c the same way.
-Split tests/test_codegen.c, src/parser.c, tests/test_parser.c, tests/test_sema.c when a task needs one of them.
 Assignment evaluation order: decide it, make ST_ASSIGN emission follow it, document syntax.md 8.3, corpus a7 (needs the codegen split).
 Clean the -Wconversion warnings in codegen.c and add the flag to build.sh (needs the codegen split).
 Harden harnesses: bounds-checked node pools and asserting soff/pos_of in tests/test_codegen.c and tests/test_elf.c.

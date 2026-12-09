@@ -32,8 +32,9 @@ SKIP = {".git", "node_modules", "__pycache__", ".venv", "venv", "dist", "build",
 SKIP_FILES = {".gitignore"}
 MAX_BYTES = 200_000
 CHUNK_KB = 300
-BUDGET_KB = 40
-MAX_FILES = 3  # files a task may change
+BUDGET_KB = 120  # soft budget: Files plus Read per task; warns only, never blocks
+MAX_FILES = 4  # files a task may change (tiny tasks need 1-2; this is the backstop)
+SPLIT_KB = 64  # a file bigger than this is marked LARGE in INDEX.md: split it before editing
 MAX_WAVES, MAX_PER_WAVE, MAX_TASKS = 3, 5, 12
 LOG_TAIL = 40  # LOG.md lines packed into each archive
 LOG_KEEP = 40  # newest task entries `compact` leaves untouched
@@ -222,6 +223,21 @@ def git_paths_from_patches(patches):
             if pp:
                 paths.update(pp)
     return sorted(paths)
+
+
+def wave_patch_paths(task_ids):
+    """Paths that patches already on disk (task patches of the plan plus merged.patch)
+    create or change. Plan checks about '(new)' or not-yet-existing files do not apply
+    to them: once a patch that creates the file exists, the file's presence or absence
+    in the worktree says nothing about the plan being stale."""
+    out = set()
+    for n in [f"{t}.patch" for t in task_ids] + ["merged.patch"]:
+        pf = PATCHES / n
+        if pf.is_file():
+            pp = patch_paths(pf)
+            if pp:
+                out |= pp
+    return out
 
 
 def verify_wave_applied(tasks):
@@ -492,6 +508,8 @@ def build_index():
             s = "(no summary)"; missing.append(p)
         elif p in old:
             s += " (outdated: the file was edited after this summary was written)"
+        if (ROOT / p).stat().st_size > SPLIT_KB * 1024:
+            s += " (LARGE: plan split tasks before editing this file)"
         lines.append(f"{p} | {n}L {kb}K | {s}")
     if skipped:
         lines.append("")
@@ -799,6 +817,12 @@ def diagnose():
         out.append(f"{len(od)} summary line(s) are older than their files (edited outside waves): "
                    + ", ".join(od[:3]) + (" ..." if len(od) > 3 else "")
                    + "; python ai/ai.py next --resummarize packs them for a summarizer chat")
+    big = sorted(((p, (ROOT / p).stat().st_size // 1024) for p in project_files(cand)
+                  if (ROOT / p).stat().st_size > SPLIT_KB * 1024), key=lambda x: -x[1])
+    if big:
+        out.append(f"{len(big)} file(s) over {SPLIT_KB} KB (a task pack carries whole files): "
+                   + ", ".join(f"{p} {kb} KB" for p, kb in big[:3]) + (" ..." if len(big) > 3 else "")
+                   + "; plan split tasks first (the planner sees LARGE marks in INDEX.md)")
     dr = docs_drift(cand)
     if dr:
         out.append(f"{len(dr)} path(s) in docs do not exist: "
@@ -1012,7 +1036,12 @@ def pack_summarize(missing, outdated=()):
 
 
 def pack_plan():
-    meta = (f"Next task id: T{counter() + 1}\nTask budget: {BUDGET_KB} KB of Files plus Read per task (sizes are in INDEX.md); at most {MAX_FILES} Files per task\n"
+    meta = (f"Next task id: T{counter() + 1}\n"
+            "Tasks are tiny: one task = one function, one test or one equally small module-level change; "
+            "a worker must finish it in a short chat without reading a big file.\n"
+            f"Task packs contain WHOLE files, never fragments: list in Files/Read every file the worker must see "
+            f"(soft limit: {MAX_FILES} Files, {BUDGET_KB} KB of Files plus Read; sizes are in INDEX.md).\n"
+            f"A file bigger than {SPLIT_KB} KB is marked LARGE in INDEX.md: plan split tasks for it before any task edits or tests it.\n"
             f"Planning horizon: at most {MAX_WAVES} waves, {MAX_PER_WAVE} tasks per wave, {MAX_TASKS} tasks in total\n")
     print("Planning:")
     make_zip("plan", "plan", (), meta)
@@ -1020,33 +1049,44 @@ def pack_plan():
 
 
 def worker_index(ctx):
+    """INDEX.md for a worker archive. Every summary row is kept whole, also for files
+    that are not in the archive: the one-line API map is what lets a worker use the
+    rest of the project without extra files. Only rows WITHOUT a summary are cut down
+    (they would be useless without the file anyway)."""
     keep, out = set(ctx), []
     for line in (CTX / "INDEX.md").read_text(encoding="utf-8").splitlines():
         if not line.strip() or line.startswith("#"):
             out.append(line)
             continue
-        out.append(line if line.split(" | ")[0] in keep else " | ".join(line.split(" | ")[:2]))
+        parts = line.split(" | ")
+        out.append(line if parts[0] in keep or len(parts) >= 3 else " | ".join(parts[:2]))
     out.insert(1, "# Rows without a summary are files that are NOT in this archive (name them if you need them).")
     return "\n".join(out) + "\n"
 
 
 def pack_tasks(tasks, pending):
     print_overview()
+    patched = wave_patch_paths(tasks)
     print(f"{len(pending)} task(s) of the current wave" + (", each in a separate chat (can run in parallel):" if len(pending) > 1 else ":"))
     for t in pending:
         meta = (f"Task id: {t}\nOutput patch file: {t}.patch\n"
                 f"Summaries file to create: ai/summaries/{t}.txt\n")
         ctx = list(dict.fromkeys(tasks[t]["files"] + tasks[t]["read"]))
         for f in ctx:
-            if not (ROOT / f).is_file() and f not in tasks[t]["new"]:
+            if not (ROOT / f).is_file() and f not in tasks[t]["new"] and f not in patched:
                 print(f"    WARNING: {f} does not exist (the plan may be stale; see: python ai/ai.py replan)")
         for f in tasks[t]["new"]:
-            if (ROOT / f).is_file():
+            if (ROOT / f).is_file() and f not in patched:
                 print(f"    WARNING: {f} is marked (new) but already exists (stale plan? python ai/ai.py replan)")
         make_zip(t, "work", ctx, meta, {"TASK.md": tasks[t]["text"]}, index_text=worker_index(ctx))
         kb = sum((ROOT / f).stat().st_size for f in ctx if (ROOT / f).is_file()) // 1024
-        big = f"  [LARGE: {kb} KB, budget {BUDGET_KB}; consider splitting or trimming Read]" if kb > BUDGET_KB else f"  [{kb} KB]"
+        big = f"  [LARGE: {kb} KB, budget {BUDGET_KB}; consider splitting the task or its files]" if kb > BUDGET_KB else f"  [{kb} KB]"
         print(f"    {t}: {tasks[t]['title']}{big}  ->  save patch as ai/patches/{t}.patch")
+        for f in ctx:
+            fp = ROOT / f
+            if fp.is_file() and fp.stat().st_size > SPLIT_KB * 1024:
+                print(f"    note: {f} is over {SPLIT_KB} KB and goes into the pack whole; "
+                      "plan split tasks for it before further edits (marked LARGE in INDEX.md)")
     print("Message for each: Follow PROMPT.md. Then run next.")
 
 
@@ -1104,6 +1144,9 @@ def validate_plan():
     for d in {x for x in ids if ids.count(x) > 1}:
         errors.append(f"task id {d} appears more than once")
     waves = sorted({i["wave"] for i in items})
+    # paths that patches already on disk create or change: for them the patch is the
+    # source of truth, so '(new)'-already-exists and does-not-exist checks do not apply
+    patched = wave_patch_paths(ids)
     if len(waves) > MAX_WAVES or len(items) > MAX_TASKS:
         warns.append(f"plan is long ({len(waves)} waves, {len(items)} tasks; limits {MAX_WAVES}/{MAX_TASKS}): it may go stale")
     created = set()
@@ -1136,7 +1179,7 @@ def validate_plan():
                                      "if the task no longer fits, run replan")
             dm = re.search(r"(?ms)^Do:\s*(.*?)(?=^\w+:|\Z)", i["text"])
             for t in path_tokens(dm.group(1) if dm else ""):
-                if "/" in t and not (ROOT / t).exists() and t not in created and t not in everything_new:
+                if "/" in t and not (ROOT / t).exists() and t not in created and t not in everything_new and t not in patched:
                     warns.append(f"{i['id']}: Do names {t}, which does not exist")
             if len(i["text"].splitlines()) > 12:
                 warns.append(f"{i['id']} is long ({len(i['text'].splitlines())} lines): split it into smaller tasks")
@@ -1149,11 +1192,11 @@ def validate_plan():
             for f in i["files"] + i["read"]:
                 if f.startswith("ai/"):
                     continue
-                if not (ROOT / f).is_file() and f not in created and f not in i["new"]:
+                if not (ROOT / f).is_file() and f not in created and f not in i["new"] and f not in patched:
                     errors.append(f"{i['id']} uses {f}, which does not exist and is not created by an earlier wave")
             if k == 0:
                 for f in i["new"]:
-                    if (ROOT / f).is_file():
+                    if (ROOT / f).is_file() and f not in patched:
                         errors.append(f"{i['id']} marks {f} as (new) but it already exists")
             kb = sum((ROOT / f).stat().st_size for f in set(i["files"] + i["read"]) if (ROOT / f).is_file()) // 1024
             if kb > BUDGET_KB:
@@ -1223,15 +1266,6 @@ def cmd_next(resummarize=False):
         sp.unlink()
     if not TASKS.exists():
         return pack_plan()
-    errors, warns = validate_plan()
-    for w in warns:
-        print("warning:", w)
-    if errors:
-        print("The plan in ai/TASKS.md has problems:")
-        for e in errors:
-            print("  -", e)
-        print("Send these lines to the planner chat and ask for a corrected TASKS.md (or fix the file by hand), then run next.")
-        return
     tasks = parse_tasks()
     fp = PATCHES / "fix.patch"
     if fp.exists():
@@ -1241,6 +1275,22 @@ def cmd_next(resummarize=False):
             for q in problems:
                 print("  -", q)
             print("Send the problem and the patch back to the fixer chat, then run next.")
+            return
+    patches_started = ((PATCHES / "merged.patch").is_file()
+                       or any((PATCHES / f"{t}.patch").is_file() for t in tasks))
+    errors, warns = validate_plan()
+    for w in warns:
+        print("warning:", w)
+    if errors:
+        if patches_started:
+            print("Plan problems (ignored: patches of this wave already exist, the patches are the source of truth):")
+            for e in errors:
+                print("  -", e)
+        else:
+            print("The plan in ai/TASKS.md has problems:")
+            for e in errors:
+                print("  -", e)
+            print("Send these lines to the planner chat and ask for a corrected TASKS.md (or fix the file by hand), then run next.")
             return
     problems = validate_patches(tasks)
     if problems:
@@ -1268,10 +1318,21 @@ def cmd_next(resummarize=False):
             print("  -", q)
         print("Send the problem and the patch back to the chat that produced it, then run next.")
         return
-    if show_apply([final]):
-        print("Recommended: python ai/ai.py integrate")
-        print("This applies the wave patch, runs checks, and automatically rolls it back if checks fail.")
-        print("After success: python ai/ai.py done")
+    st = load_state()
+    hashes = patch_hashes()
+    checks_ok = (bool(hashes) and st.get("tasks") == sorted(tasks) and (st.get("checks") or {}) == hashes
+                 and st.get("sig") == checks_signature(tasks))
+    if already_applied(final):
+        if checks_ok:
+            print("The wave is applied and its checks passed.")
+            print("Run: python ai/ai.py done")
+        else:
+            print("The wave is applied.")
+            print("Run: python ai/ai.py integrate (it runs the checks; nothing is applied twice)")
+            print("After the checks pass: python ai/ai.py done")
+        return
+    show_apply([final])
+    return
 
 
 def cmd_status():
@@ -1495,10 +1556,33 @@ def cmd_integrate(dry=False):
         sys.exit("nothing was changed")
 
     if already_applied(patch):
-        if dry:
-            sys.exit(f"{rel(patch)} is already applied; run python ai/ai.py done")
         record_applied(sorted(tasks), wave_patch_names(tasks))
-        sys.exit(f"{rel(patch)} is already applied; run python ai/ai.py done")
+        if dry:
+            print(f"Dry run: {rel(patch)} is already applied; nothing was changed. The checks would run:")
+            tc = CTX / "test.cmd"
+            cmds = [x.strip() for x in tc.read_text(encoding="utf-8").splitlines()
+                    if x.strip() and not x.startswith("#")] if tc.exists() else []
+            cmds += [v["check"] for v in tasks.values() if v["check"]]
+            print("  " + ("; ".join(cmds) if cmds else "(no checks)"))
+            return
+        st = load_state()
+        hashes = patch_hashes()
+        checks_ok = (bool(hashes) and st.get("tasks") == sorted(tasks) and (st.get("checks") or {}) == hashes
+                     and st.get("sig") == checks_signature(tasks))
+        if checks_ok:
+            print(f"{rel(patch)} is already applied and its checks passed.")
+            print("Run: python ai/ai.py done")
+            return
+        print(f"{rel(patch)} is already applied. Running wave checks...")
+        failures = run_checks(tasks)
+        if not failures:
+            record_checks_passed(tasks)
+            print("All checks passed." + (" (some were skipped, see above)" if SKIPPED else ""))
+            print("Finish with: python ai/ai.py done")
+            return
+        print("Checks failed. The wave stays applied; the fix comes as fix.patch on top of it.")
+        pack_fix(failures)
+        sys.exit(1)
 
     check = subprocess.run(
         ["git", "apply", "--check", "--recount", str(patch)],

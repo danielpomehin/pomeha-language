@@ -62,3 +62,4 @@ T61 Codegen consumes sema layout facts (files: src/codegen_layout.c, docs/backen
 T62 Composite overflow checks in sema (files: src/sema_layout.c, tests/test_sema_limits.c, tools/limits_check.sh)
 T63 --dump-ast deep-type regression (files: tools/dumpast_check.sh)
 T64 Document composite overflow rejection (files: docs/syntax.md)
+T65 Split the oversized files (hand fix, outside waves): codegen.c into enc/fold/scan/expr/stmt, sema.c into big/const/names/expr/stmt, parser.c into parser.c+parser_expr.c, and the oversized test files into per-area files (files: src/, tests/, docs/architecture.md, ai/summaries/T65-s1.txt, ai/INDEX.md)

@@ -531,6 +531,85 @@ class WaveTest(unittest.TestCase):
         self.assertNotIn("Running tests", r.stdout)
         self.assertIsNone(self.state())
 
+    # ---- next names the one next command (no manual plan fixes) --------------
+
+    def test_next_points_to_integrate_when_wave_is_applied(self):
+        self.setup_project()
+        self.run_next_until_applied()
+        r = self.tool("next")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertIn("The wave is applied.", r.stdout)
+        self.assertIn("python ai/ai.py integrate", r.stdout)
+        self.assertIn("python ai/ai.py done", r.stdout)
+
+    def test_next_points_to_done_after_integrate_pass(self):
+        self.setup_project()
+        self.run_next_until_applied(apply=False)
+        self.assertEqual(self.tool("integrate", answers=["y", "y"]).returncode, 0)
+        r = self.tool("next")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertIn("The wave is applied and its checks passed.", r.stdout)
+        self.assertIn("Run: python ai/ai.py done", r.stdout)
+        self.assertNotIn("python ai/ai.py integrate", r.stdout)
+
+    def test_new_marker_does_not_block_after_patch_applied(self):
+        # the regression from practice: a plan with (new) files, patches applied,
+        # and `next` refused with six "marks ... as (new) but it already exists"
+        self.setup_project()
+        self.write("ai/TASKS.md", "# Wave 1\n\n## T1 add module\nFiles: src/newmod.py (new)\nRead:\n"
+                   "Do: create the module with one constant.\nCheck: -\n")
+        self.tool("next")
+        patch = (self.new_file_section("src/newmod.py", "value = 1\n")
+                 + "diff --git a/ai/summaries/T1.txt b/ai/summaries/T1.txt\n"
+                   "new file mode 100644\n--- /dev/null\n+++ b/ai/summaries/T1.txt\n"
+                   "@@ -0,0 +1 @@\n+src/newmod.py | demo module holding one constant\n")
+        self.write("ai/patches/T1.patch", patch)
+        self.assertEqual(self.git("apply", "--recount", "ai/patches/T1.patch").returncode, 0)
+        r = self.tool("next")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertNotIn("already exists", r.stdout)
+        self.assertIn("The wave is applied.", r.stdout)
+        # and done accepts the wave without any manual TASKS.md edit
+        r = self.tool("done", answers=["y", "y"])
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertIn("Wave archived", r.stdout)
+
+    def test_new_marker_still_errors_without_patch(self):
+        self.setup_project()
+        self.write("src/newmod.py", "value = 1\n")
+        base = self.read("ai/summaries/base.txt")
+        self.write("ai/summaries/base.txt", base + "src/newmod.py | demo module\n")
+        self.write("ai/TASKS.md", "# Wave 1\n\n## T1 add module\nFiles: src/newmod.py (new)\nRead:\n"
+                   "Do: create the module with one constant.\nCheck: -\n")
+        r = self.tool("next")
+        self.assertIn("marks src/newmod.py as (new) but it already exists", r.stdout)
+
+    def test_worker_pack_keeps_summaries_of_all_files(self):
+        # a worker sees the one-line API summary of EVERY file, also of files it was
+        # not given: that is what lets a tiny task succeed without extra files
+        self.setup_project()
+        self.tool("next")
+        with zipfile.ZipFile(self.repo / "ai" / "_packs" / "T1.zip") as z:
+            idx = z.read("ai/INDEX.md").decode()
+        self.assertIn("check_ok.py | 2L 1K | ok check", idx)  # summary kept for a file NOT in the pack
+        self.assertIn("README.md | 3L 1K | docs", idx)
+        self.assertIn("Rows without a summary", idx)
+
+
+    def test_integrate_on_applied_wave_runs_the_checks(self):
+        self.setup_project()
+        self.run_next_until_applied()  # applied by hand: no recorded pass
+        r = self.tool("integrate", answers=["y", "y"])
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertIn("is already applied. Running wave checks...", r.stdout)
+        self.assertIn("All checks passed", r.stdout)
+        self.assertIn("sig", self.state())  # the pass was recorded
+        r = self.tool("integrate", answers=["y", "y"])  # second run: nothing to do
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertIn("is already applied and its checks passed", r.stdout)
+        r = self.tool("next")
+        self.assertIn("Run: python ai/ai.py done", r.stdout)
+
     def test_done_runs_checks_without_record(self):
         self.setup_project()
         self.run_next_until_applied()
@@ -735,6 +814,35 @@ class WaveTest(unittest.TestCase):
         self.assertIn("stopping at the first failure", start)
         plan = (TEMPLATE / "ai" / "prompts" / "plan.md").read_text(encoding="utf-8")
         self.assertIn("No pipes, redirects, `&&`, `;` or `$`", plan)
+
+    def test_tiny_task_doctrine_in_prompts_and_plan_meta(self):
+        plan = (TEMPLATE / "ai" / "prompts" / "plan.md").read_text(encoding="utf-8")
+        self.assertIn("ONE function", plan)
+        self.assertIn("ONE test", plan)
+        self.assertIn("WHOLE files, never fragments", plan)
+        self.assertIn("split the FILE, not the task's view", plan)
+        readme = (TEMPLATE / "ai" / "README.md").read_text(encoding="utf-8")
+        self.assertIn("at most ~45 words", readme)
+        self.assertIn("its API", readme)
+        self.assertIn("how it works", readme)
+        self.setup_project()
+        (self.repo / "ai" / "TASKS.md").unlink()
+        self.tool("next")
+        with zipfile.ZipFile(self.repo / "ai" / "_packs" / "plan.zip") as z:
+            meta = z.read("META.md").decode()
+        self.assertIn("Tasks are tiny", meta)
+        self.assertIn("WHOLE files, never fragments", meta)
+        self.assertIn("LARGE", meta)
+
+    def test_large_file_is_marked_and_reported(self):
+        self.setup_project()
+        self.write("src/big.py", "\n".join(f"line_{i} = {i}" for i in range(9000)) + "\n")
+        self.tool("index")
+        self.assertIn("(LARGE:", self.read("ai/INDEX.md"))
+        r = self.tool("status")
+        self.assertIn("file(s) over 64 KB", r.stdout)
+        self.assertIn("src/big.py", r.stdout)
+
 
     def test_project_own_tools_dir_is_visible_and_changeable(self):
         self.write("tools/build.py", "print('x')\n")
