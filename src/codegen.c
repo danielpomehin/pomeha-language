@@ -34,32 +34,16 @@
      literal lowers zero-then-store, and a union global is its member's
      constant bytes plus zero padding. No ABI change: a
      struct never crosses a call boundary (storage, not a value).
+   - the composite layout area (derived type views, ty_of_ast, the union
+     formula) lives in codegen_layout.c; the internals the two halves of
+     the stage share are declared in codegen_internal.h.
 
    The program handed in is assumed sema-clean (architecture.md §1: stage 4
    runs only after zero diagnostics); every violation of that contract is
    still a fail-fast error, never a guess. */
 
 #include "codegen.h"
-
-/* ---- capacities of the static blocks owned by this stage
-   (docs/ast.md §10.1: static fixed blocks, one owner; untouched pages of
-   a block are never made resident by the host) ---- */
-
-#define CG_TEXT_BYTES    33554432uLL   /* 32 MiB of code */
-#define CG_RODATA_BYTES  16777216uLL   /* 16 MiB of constants */
-#define CG_DATA_BYTES    16777216uLL   /* 16 MiB of writable data */
-#define CG_FIXUP_CAP     1048576u      /* 1M fixups */
-#define CG_LABEL_CAP     1048576u      /* 1M labels */
-#define CG_MAX_TOPS      65536u        /* top-level items */
-#define CG_MAX_PARAMS    65536u        /* parameters across all functions */
-#define CG_MAX_VARS      8192u         /* locals per function */
-#define CG_VAR_BYTES     1048576u      /* 1 MiB of locals per function */
-#define CG_MAX_TEMPS     2048u         /* expression slots per function */
-#define CG_MAX_ARGS      256u          /* arguments per call */
-#define CG_MAX_LOOPS     256u          /* while nesting */
-#define CG_MAX_TYS       131072u       /* derived type views per run */
-#define CG_MAX_FIELDS    65536u        /* struct fields across all views */
-#define CG_MAX_STRUCTS   CG_MAX_TOPS   /* struct declarations per run */
+#include "codegen_internal.h"
 
 static _Alignas(8) u8    cg_text_mem[CG_TEXT_BYTES];
 static _Alignas(8) u8    cg_rodata_mem[CG_RODATA_BYTES];
@@ -67,52 +51,7 @@ static _Alignas(8) u8    cg_data_mem[CG_DATA_BYTES];
 static Fixup cg_fixup_mem[CG_FIXUP_CAP];
 static Label cg_label_mem[CG_LABEL_CAP];
 
-/* ---- per-run working state (one static instance, like the memory
-   blocks above; the compiler runs one pipeline at a time) ---- */
-
 typedef struct { u64 v[8]; } Big;   /* 512-bit two's complement, LE limbs */
-
-/* One field of a struct view: source selector, byte offset, type view. */
-typedef struct { Slice name; u32 off; const struct CGTyS *ty; } CGField;
-
-typedef struct {         /* derived type view (never written back to AST) */
-    u8  kind;            /* 0 primitive, 1 pointer, 2 array, 3 struct/union */
-    u8  prim;            /* PrimKind when kind = 0 */
-    u8  sign;            /* 1 signed, 0 unsigned/bool/pointer */
-    u8  is_bool;
-    u8  is_union;        /* kind 3: 1 = union, all members overlap at
-                            offset 0 (codegen.h §union emission) */
-    u32 width;           /* bytes; pointer 8; array len*elem; struct/union
-                            size */
-    u32 align;           /* bytes; struct = max field alignment */
-    u32 elem_size;       /* kind 2: bytes per element */
-    u64 alen;            /* kind 2: element count */
-    const Type *ast;     /* kind 2: element AST type, else NULL */
-    const struct CGTyS *sub;  /* kind 1/2: pointee/element view */
-    const CGField *fields;    /* kind 3: fields in declaration order */
-    u32 nfields;              /* kind 3: field count */
-} CGTy;
-typedef struct CGTyS CGTyS;
-struct CGTyS { CGTy t; };
-
-/* Memo row of one struct declaration: the view is built on first use;
-   state 1 marks a struct whose layout is being computed (self-reference
-   through a pointer sees the shell, through a value field is a cycle). */
-typedef struct { Slice name; const Decl *decl; const CGTyS *view; u8 state; } CGStruct;
-
-typedef struct { Slice name; const CGTyS *ty; u32 off; u32 size; } CGVar;
-typedef struct { Slice name; u32 index; u8 kind; } CGName;  /* 0 glob, 1 fn, 2 struct */
-
-typedef struct {
-    Slice name;
-    const CGTyS *ret;    /* NULL = void */
-    const Param *params; /* contiguous Param array of the AST decl */
-    const CGTyS **ptys;  /* precomputed views of the parameter types */
-    u32 nparams;
-    u32 label;
-    const Decl *decl;
-} CGFn;
-typedef struct { Slice name; const CGTyS *ty; u8 mut; u32 label; u32 size; const Expr *init; } CGGlob;
 
 /* the static blocks of this stage: the tables behind the pointers in cg
    (docs/ast.md §10.1: one owner per block, untouched pages never resident) */
@@ -126,49 +65,16 @@ static CGField cg_field_mem[CG_MAX_FIELDS];
 static const CGTyS *cg_pty_tbl[CG_MAX_PARAMS];
 static u32 cg_nptys;
 
-static struct {
-    /* top-level tables, pass 1 over Program */
-    CGFn   *fns;    u32 nfns;
-    CGGlob *globs;  u32 nglobs;
-    const Param *params; u32 nparams;
-    CGName *names;  u32 nnames;
-    CGStruct *structs; u32 nstructs;
-    CGField *fields; u32 nfields;
+/* ---- per-run working state: the single instance behind every table
+   pointer, like the memory blocks above; the compiler runs one pipeline
+   at a time. The CGState type is shared with codegen_layout.c through
+   codegen_internal.h ---- */
 
-    /* derived type views */
-    CGTyS *tys;     u32 ntys;
+CGState cg;
 
-    /* current function context */
-    u32   cur_fn;          /* index into fns, CG_MAX_TOPS when none */
-    CGVar *vars;           /* this function's locals */
-    u32   nvars;
-    u32   varbytes;        /* bytes of local storage */
-    u32   ntemps;          /* expression slots (pre-pass) */
-    u32   outbytes;        /* outgoing call area (pre-pass) */
-    u32   frame;           /* F of backend.md §4 */
-    u32   loop_break[CG_MAX_LOOPS];
-    u32   loop_cont[CG_MAX_LOOPS];
-    u32   nloops;
+u32 align_to(u32 v, u32 a) { return (v + a - 1) / a * a; }
 
-    /* label allocation cursor */
-    u32 next_label;
-
-    /* cached static type views, rebuilt each run */
-    const CGTyS *ty_i64;
-    const CGTyS *ty_bool;
-    const CGTyS *ty_u64;
-
-    /* lowering position of the union literal cg_union_lit emits (codegen.h
-       §union emission): the union view and the RSP offset of the
-       destination the enclosing position owns; set by the caller, consumed
-       at entry, never held across a member expression */
-    const CGTyS *ulit_ty;
-    u32 ulit_dst;
-} cg;
-
-static u32 align_to(u32 v, u32 a) { return (v + a - 1) / a * a; }
-
-static int fail(Codegen *g, const char *msg)
+int fail(Codegen *g, const char *msg)
 {
     if (!g->err) {
         g->err = 1;
@@ -633,7 +539,7 @@ static void test_rr(Codegen *g, int a, int b)
 /* ---- derived type views (backend.md consumes types through the
    annotated AST of parser.h; no type information is written back) ---- */
 
-static CGTyS *ty_new(Codegen *g)
+CGTyS *ty_new(Codegen *g)
 {
     if (cg.ntys >= CG_MAX_TYS) {
         fail(g, "type table exhausted");
@@ -642,7 +548,7 @@ static CGTyS *ty_new(Codegen *g)
     return &cg.tys[cg.ntys++];
 }
 
-static const CGTyS *ty_prim(Codegen *g, int prim)
+const CGTyS *ty_prim(Codegen *g, int prim)
 {
     static const struct { u32 w, a; u8 sign, is_bool; } pt[9] = {
         { 1, 1, 0, 1 },   /* PR_BOOL */
@@ -673,7 +579,7 @@ static const CGTyS *ty_prim(Codegen *g, int prim)
     return t;
 }
 
-static const CGTyS *ty_ptr(Codegen *g, const CGTyS *pointee)
+const CGTyS *ty_ptr(Codegen *g, const CGTyS *pointee)
 {
     CGTyS *t = ty_new(g);
     if (!t) return NULL;
@@ -693,20 +599,6 @@ static const CGTyS *ty_ptr(Codegen *g, const CGTyS *pointee)
     return t;
 }
 
-/* Memo row of a struct type by name, or NULL. */
-static CGStruct *struct_by_name(Codegen *g, Slice name)
-{
-    u32 i, j;
-    for (i = 0; i < cg.nstructs; i++) {
-        CGStruct *st = &cg.structs[i];
-        if (st->name.len != name.len) continue;
-        for (j = 0; j < name.len; j++)
-            if (g->src[st->name.off + j] != g->src[name.off + j]) break;
-        if (j == name.len) return st;
-    }
-    return NULL;
-}
-
 /* Field view of a struct by selector, or NULL. */
 static const CGField *field_view(Codegen *g, const CGTyS *st, Slice name)
 {
@@ -718,278 +610,6 @@ static const CGField *field_view(Codegen *g, const CGTyS *st, Slice name)
             if (g->src[f->name.off + j] != g->src[name.off + j]) break;
         if (j == name.len) return f;
     }
-    return NULL;
-}
-
-/* ---- union layout facts (codegen.h §union emission): the union formula
-   computed from a resolved union declaration's Field array — alignment is
-   the maximum member alignment, size the largest member size rounded up
-   to it. Member sizes and alignments come out of the struct field rule
-   (ast.md §4.6, §7.1), the same formula the view branch of ty_of_ast
-   applies; named member types resolve through the struct table collect_tops
-   filled for this run (cg_src mirrors the run's source bytes for the name
-   comparison). Both helpers return 0 for anything that is not a union
-   declaration; a valid union never yields alignment 0. ---- */
-
-static const u8 *cg_src;   /* the running source bytes, for member-name
-                              resolution inside the Decl-only helpers */
-
-static u32 cg_layout_depth;   /* union-nesting guard: value cycles through
-                                 structs and unions are checker-rejected
-                                 (ast.md §7.1), the cap is fail-fast insurance */
-
-static const Decl *cg_named_decl(const Type *t)
-{
-    u32 i, j;
-    Slice name = t->u.name;
-    if (!cg_src) return NULL;
-    for (i = 0; i < cg.nstructs; i++) {
-        CGStruct *st = &cg.structs[i];
-        if (st->name.len != name.len) continue;
-        for (j = 0; j < name.len; j++)
-            if (cg_src[st->name.off + j] != cg_src[name.off + j]) break;
-        if (j == name.len) return st->decl;
-    }
-    return NULL;
-}
-
-/* syntax.md §4.6/§4.7: a field or member of composite type (a struct, a
-   union, or an array of them) is placed at alignment 8, whatever the
-   composite's own alignment; its size and the stride of its elements stay
-   the composite's own. */
-static u32 cg_field_align(const Type *t, u32 natural)
-{
-    while (t->kind == TY_ARRAY)
-        t = t->u.arr.elem;
-    return (t->kind == TY_NAMED && natural < 8) ? 8 : natural;
-}
-
-/* size and alignment of one member type by the struct field rule; returns
-   1 when the type cannot be laid out (unknown name, oversized array) */
-static int cg_member_layout(const Type *t, u64 *size, u32 *align, u32 depth)
-{
-    static const u8 wa[9] = { 1, 1, 2, 4, 8, 1, 2, 4, 8 };  /* the ty_prim
-                                                 widths, align = width */
-    u32 i;
-    if (depth > 64) return 1;
-    switch (t->kind) {
-    case TY_PRIM:
-        if (t->prim >= 9) return 1;
-        *size = wa[t->prim];
-        *align = wa[t->prim];
-        return 0;
-    case TY_PTR:
-        *size = 8;
-        *align = 8;
-        return 0;
-    case TY_ARRAY:
-        if (cg_member_layout(t->u.arr.elem, size, align, depth + 1)) return 1;
-        if (*size && t->u.arr.len > 0xFFFFFFFFull / *size) return 1;
-        *size *= t->u.arr.len;
-        return 0;
-    case TY_NAMED: {
-        const Decl *d = cg_named_decl(t);
-        if (!d || d->kind != DE_STRUCT) return 1;
-        if (d->is_union) {
-            u32 a;
-            u64 s = 0;
-            int bad;
-            if (cg_layout_depth >= 64) return 1;
-            cg_layout_depth++;
-            a = cg_union_align(d);
-            bad = (a == 0);
-            if (!bad) s = cg_union_size(d);
-            cg_layout_depth--;
-            *align = a;
-            *size = s;
-            return bad;
-        }
-        /* struct member: offsets accumulate at natural alignment, size is
-           the end rounded up to the max field alignment — the ty_of_ast
-           formula, restated here so the Decl-only helpers stay pure */
-        {
-            u64 off = 0;
-            u32 ma = 1;
-            for (i = 0; i < d->u.strct.nfields; i++) {
-                u64 fs;
-                u32 fa;
-                if (cg_member_layout(d->u.strct.fields[i].ty, &fs, &fa,
-                                     depth + 1)) return 1;
-                if (fs == 0) return 1;
-                fa = cg_field_align(d->u.strct.fields[i].ty, fa);
-                off = (off + fa - 1) / fa * fa;
-                off += fs;
-                if (fa > ma) ma = fa;
-            }
-            *size = (off + ma - 1) / ma * ma;
-            *align = ma;
-            return 0;
-        }
-    }
-    default:
-        return 1;
-    }
-}
-
-u64 cg_union_size(const Decl *u)
-{
-    u64 max = 0;
-    u32 maxa = 1;
-    u32 i;
-    if (!u || u->kind != DE_STRUCT || !u->is_union)
-        return 0;
-    for (i = 0; i < u->u.strct.nfields; i++) {
-        u64 fs;
-        u32 fa;
-        if (cg_member_layout(u->u.strct.fields[i].ty, &fs, &fa, 0)) return 0;
-        fa = cg_field_align(u->u.strct.fields[i].ty, fa);
-        if (fs > max) max = fs;
-        if (fa > maxa) maxa = fa;
-    }
-    return (max + maxa - 1) / maxa * maxa;
-}
-
-u32 cg_union_align(const Decl *u)
-{
-    u32 maxa = 1;
-    u32 i;
-    if (!u || u->kind != DE_STRUCT || !u->is_union)
-        return 0;
-    for (i = 0; i < u->u.strct.nfields; i++) {
-        u64 fs;
-        u32 fa;
-        if (cg_member_layout(u->u.strct.fields[i].ty, &fs, &fa, 0)) return 0;
-        fa = cg_field_align(u->u.strct.fields[i].ty, fa);
-        if (fa > maxa) maxa = fa;
-    }
-    return maxa;
-}
-
-static const CGTyS *ty_of_ast(Codegen *g, const Type *t)
-{
-    const CGTyS *e;
-    CGTyS *r;
-    switch (t->kind) {
-    case TY_PRIM:
-        return ty_prim(g, t->prim);
-    case TY_PTR:
-        e = ty_of_ast(g, t->u.inner);
-        if (!e) return NULL;
-        return ty_ptr(g, e);
-    case TY_ARRAY:
-        e = ty_of_ast(g, t->u.arr.elem);
-        if (!e) return NULL;
-        if (t->u.arr.len > 0xFFFFFFFFull / (e->t.width ? e->t.width : 1)) {
-            fail(g, "array type too large");
-            return NULL;
-        }
-        r = ty_new(g);
-        if (!r) return NULL;
-        r->t.kind = 2;
-        r->t.prim = 0;
-        r->t.sign = 0;
-        r->t.is_bool = 0;
-        r->t.is_union = 0;
-        r->t.width = (u32)(t->u.arr.len * e->t.width);
-        r->t.align = e->t.align;
-        r->t.elem_size = e->t.width;
-        r->t.alen = t->u.arr.len;
-        r->t.ast = t->u.arr.elem;
-        r->t.sub = e;
-        r->t.fields = NULL;
-        r->t.nfields = 0;
-        return r;
-    case TY_NAMED: {
-        /* Struct or union view, built once per declaration (syntax.md
-           §4.6, ast.md §7.1): struct fields in declaration order at
-           natural alignment, struct alignment the max field alignment,
-           size rounded up to it; union members all at offset 0 per the
-           codegen.h §union emission rules. A self-reference through a
-           pointer sees the memoized shell (pointers are 8 bytes
-           regardless of the pointee); a value-field cycle is an error the
-           semantic stage reports first. */
-        CGStruct *st = struct_by_name(g, t->u.name);
-        CGTyS *shell;
-        u32 off = 0, align = 1, i;
-        if (!st)
-            return fail(g, "internal: unknown struct type"), NULL;
-        if (st->view)
-            return st->view;
-        shell = ty_new(g);
-        if (!shell) return NULL;
-        shell->t.kind = 3;
-        shell->t.prim = 0;
-        shell->t.sign = 0;
-        shell->t.is_bool = 0;
-        shell->t.is_union = st->decl->is_union;
-        shell->t.width = 0;
-        shell->t.align = 1;
-        shell->t.elem_size = 0;
-        shell->t.alen = 0;
-        shell->t.ast = NULL;
-        shell->t.sub = NULL;
-        shell->t.fields = NULL;
-        shell->t.nfields = 0;
-        st->view = shell;
-        st->state = 1;
-        if (cg.nfields + st->decl->u.strct.nfields > CG_MAX_FIELDS ||
-            cg.nfields + st->decl->u.strct.nfields < cg.nfields)
-            return fail(g, "field table exhausted"), NULL;
-        /* reserve this view's field block up front: building a member's
-           type may recursively build another struct view into the same
-           table, and those rows must land past this block (a struct with
-           a struct-valued field would otherwise alias the inner view's
-           fields through the pointer captured here) */
-        CGField *blk = &cg.fields[cg.nfields];
-        shell->t.fields = blk;
-        shell->t.nfields = st->decl->u.strct.nfields;
-        cg.nfields += st->decl->u.strct.nfields;
-        if (shell->t.is_union) {
-            /* Union view (codegen.h §union emission): every member sits at
-               offset 0 — all members overlap on the union's first byte —
-               and the shell carries the union formula's size and alignment
-               (cg_union_size / cg_union_align), the values slot sizing,
-               array strides and composite field placement consume. No
-               per-member offset table exists beyond the constant 0. */
-            for (i = 0; i < st->decl->u.strct.nfields; i++) {
-                const Field *f = &st->decl->u.strct.fields[i];
-                const CGTyS *fv = ty_of_ast(g, f->ty);
-                if (!fv) return NULL;
-                blk[i].name = f->name;
-                blk[i].off = 0;
-                blk[i].ty = fv;
-            }
-            shell->t.width = (u32)cg_union_size(st->decl);
-            shell->t.align = cg_union_align(st->decl);
-            if (shell->t.width == 0)
-                return fail(g, "internal: union layout unavailable"), NULL;
-            st->state = 2;
-            return shell;
-        }
-        for (i = 0; i < st->decl->u.strct.nfields; i++) {
-            const Field *f = &st->decl->u.strct.fields[i];
-            const CGTyS *fv = ty_of_ast(g, f->ty);
-            CGField *cf = &blk[i];
-            u32 fa, fs;
-            if (!fv) return NULL;
-            fa = cg_field_align(f->ty, fv->t.align);
-            fs = fv->t.width;
-            if (fs == 0)
-                return fail(g, "recursive struct type"), NULL;
-            cf->name = f->name;
-            off = align_to(off, fa);
-            cf->off = off;
-            cf->ty = fv;
-            off += fs;
-            if (fa > align) align = fa;
-        }
-        shell->t.width = align_to(off, align);
-        shell->t.align = align;
-        st->state = 2;
-        return shell;
-    }
-    }
-    fail(g, "invalid type node");
     return NULL;
 }
 

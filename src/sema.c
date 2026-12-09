@@ -15,61 +15,27 @@
    carry the span of the node the failing check rejected; type errors
    report the span of the construct containing the type (docs/ast.md §4).
 
+   Layout: the composite layout area lives in sema_layout.c (task T60):
+   struct and union resolution, layout-fact recording, the struct
+   field-offset accumulation and the union size computation. The
+   file-static internals shared by the two stage files live in
+   sema_internal.h.
+
    No C library: compiler sources call none (architecture.md §2), so all
    formatting into err_buf is manual. */
 
 #include <stddef.h>   /* NULL: freestanding header, no library functions */
 
 #include "sema.h"
+#include "sema_internal.h"
 
 /* ---------------- error recording ---------------- */
 
-/* Record the first error; later errors are ignored (fail-fast, one
-   diagnostic per run, architecture.md §3). */
-static void fail(Sema *sm, Span sp)
-{
-    if (sm->err)
-        return;
-    sm->err = 1;
-    sm->err_file = sp.file;
-    sm->err_line = sp.line;
-    sm->err_col = sp.col;
-}
+/* The shared core of this section — fail, fail_static, fail_named and
+   the err_buf append helpers — is file-static in sema_internal.h; what
+   stays here are the formatted message helpers this file uses alone. */
 
-static void fail_static(Sema *sm, Span sp, const char *msg)
-{
-    fail(sm, sp);
-    if (sm->err_msg == NULL)
-        sm->err_msg = msg;
-}
-
-/* Append helpers for err_buf (96 bytes, always truncated at the cap and
-   never left unterminated). */
-typedef struct { char *b; u32 cap; u32 n; } Buf;
-
-static void buf_init(Sema *sm, Buf *bf)
-{
-    bf->b = sm->err_buf;
-    bf->cap = sizeof sm->err_buf;
-    bf->n = 0;
-    sm->err_buf[0] = '\0';
-}
-
-static void buf_str(Buf *bf, const char *s)
-{
-    while (*s && bf->n + 1 < bf->cap)
-        bf->b[bf->n++] = *s++;
-    bf->b[bf->n] = '\0';
-}
-
-static void buf_chr(Buf *bf, char c)
-{
-    if (bf->n + 1 < bf->cap) {
-        bf->b[bf->n++] = c;
-        bf->b[bf->n] = '\0';
-    }
-}
-
+/* Decimal append for err_buf. */
 static void buf_u64(Buf *bf, u64 v)
 {
     char tmp[24];
@@ -84,17 +50,6 @@ static void buf_u64(Buf *bf, u64 v)
     }
     while (i > 0)
         buf_chr(bf, tmp[--i]);
-}
-
-/* Identifier bytes, capped: names have no length limit (syntax.md §3.2),
-   so a long name is truncated in the message. */
-static void buf_name(Buf *bf, const u8 *src, Slice name)
-{
-    u32 i;
-    for (i = 0; i < name.len && i < 24; i++)
-        buf_chr(bf, (char)src[name.off + i]);
-    if (name.len > 24)
-        buf_str(bf, "...");
 }
 
 static const char *prim_name(u8 prim)
@@ -131,20 +86,6 @@ static void buf_type(Buf *bf, const Type *t, const u8 *src)
         buf_str(bf, "?");
         break;
     }
-}
-
-/* "...'name'..." messages: pre + 'name' + post. */
-static void fail_named(Sema *sm, Span sp, const char *pre, Slice name,
-                       const char *post)
-{
-    Buf bf;
-    buf_init(sm, &bf);
-    buf_str(&bf, pre);
-    buf_name(&bf, sm->src, name);
-    buf_str(&bf, post);
-    fail(sm, sp);
-    if (sm->err_msg == NULL)
-        sm->err_msg = sm->err_buf;
 }
 
 /* "expected X, found Y" with both sides as types. */
@@ -230,14 +171,6 @@ static const Type T_BOOL = { TY_PRIM, PR_BOOL, 0, 0, { 0 } };
 static const Type T_I64  = { TY_PRIM, PR_I64,  0, 0, { 0 } };
 static const Type T_U64  = { TY_PRIM, PR_U64,  0, 0, { 0 } };
 
-/* Which construct a checked type belongs to (its span source). CTX_PTR
-   marks the target of a pointer: a named type there must exist, but its
-   layout is not computed — a self-reference through a pointer is not a
-   value cycle (syntax.md §4.6). */
-enum { CTX_LET, CTX_PARAM, CTX_RET, CTX_CAST, CTX_PTR };
-
-static int check_type(Sema *sm, const Type *t, Span sp, int ctx);
-
 static int is_int_prim(const Type *t)
 {
     return t != NULL && t->kind == TY_PRIM && t->prim != PR_BOOL;
@@ -254,11 +187,6 @@ static u8 prim_width(const Type *t)   /* bytes */
     static const u8 w[9] = { 1, 1, 2, 4, 8, 1, 2, 4, 8 };
     return w[t->prim];
 }
-
-/* Forward declarations: type_eq compares named types, which resolves
-   through the struct table of the name-resolution section. */
-static int slice_eq(const u8 *src, Slice a, Slice b);
-static SemaStruct *struct_lookup(Sema *sm, Slice name);
 
 /* Is t a struct or union type? Returns its layout row, or NULL for every
    other type (syntax.md §4.6, §4.7); the row's is_union flag selects the
@@ -1149,27 +1077,6 @@ static int all_const(const Expr *e)
 
 /* ---------------- name resolution ---------------- */
 
-static int slice_eq(const u8 *src, Slice a, Slice b)
-{
-    u32 i;
-    if (a.len != b.len)
-        return 0;
-    for (i = 0; i < a.len; i++)
-        if (src[a.off + i] != src[b.off + i])
-            return 0;
-    return 1;
-}
-
-static int name_is(const u8 *src, Slice a, const char *word)
-{
-    u32 i;
-    for (i = 0; i < a.len; i++) {
-        if (word[i] == '\0' || src[a.off + i] != (u8)word[i])
-            return 0;
-    }
-    return word[i] == '\0';
-}
-
 /* The visible bindings of the current function: entries up to nloc, and
    nloc shrinks back when a block ends (scope runs to the end of the
    enclosing block, syntax.md §5). */
@@ -1243,159 +1150,7 @@ static int loc_declare(Sema *sm, Slice name, const Type *ty, u8 mut, Span sp)
     return 1;
 }
 
-/* ---------------- struct resolution and layout (syntax.md §4.6) ---------------- */
-
-/* The layout row of a name, or NULL when the name is no struct or union
-   type. Rows are created on first use out of pass 1's top-level table;
-   their number is bounded by the stbl capacity allocated in sema_run.
-   The row's is_union flag selects the layout rule (§4.6 struct, §4.7
-   union); members/nmembers stay NULL/0 until the row is computed. */
-static SemaStruct *struct_lookup(Sema *sm, Slice name)
-{
-    u32 i;
-    for (i = 0; i < sm->nstbl; i++)
-        if (slice_eq(sm->src, sm->stbl[i].name, name))
-            return &sm->stbl[i];
-    for (i = 0; i < sm->ntop; i++) {
-        if (sm->top[i].decl->kind == DE_STRUCT &&
-            slice_eq(sm->src, sm->top[i].name, name)) {
-            SemaStruct *st = &sm->stbl[sm->nstbl++];
-            st->name = sm->top[i].name;
-            st->decl = sm->top[i].decl;
-            st->size = 0;
-            st->align = 1;
-            st->state = 0;
-            st->is_union = st->decl->is_union;
-            st->nmembers = 0;
-            st->members = NULL;
-            return st;
-        }
-    }
-    return NULL;
-}
-
-/* Size and alignment of a well-formed type (syntax.md §4.1–§4.6):
-   primitives by width, pointers 8, arrays N*element with the element's
-   alignment, named types by their computed facts. A 0 result means the
-   size does not fit u32; the caller reports it. Named types must have
-   completed layout (state 2); callers run check_type first. */
-static void type_size_align(Sema *sm, const Type *t, u32 *size, u32 *align)
-{
-    switch (t->kind) {
-    case TY_PRIM: {
-        static const u8 w[9] = { 1, 1, 2, 4, 8, 1, 2, 4, 8 };
-        *size = *align = w[t->prim];
-        return;
-    }
-    case TY_PTR:
-        *size = *align = 8;
-        return;
-    case TY_ARRAY: {
-        u32 es, ea;
-        type_size_align(sm, t->u.arr.elem, &es, &ea);
-        if (es == 0 || t->u.arr.len > (u64)(0xFFFFFFFFull / es)) {
-            *size = *align = 0;
-            return;
-        }
-        *size = (u32)(t->u.arr.len * es);
-        *align = ea;
-        return;
-    }
-    case TY_NAMED: {
-        SemaStruct *st = struct_lookup(sm, t->u.name);
-        if (st != NULL && st->state == 2) {
-            *size = st->size;
-            *align = st->align;
-        } else {
-            *size = *align = 0;
-        }
-        return;
-    }
-    default:
-        *size = *align = 0;
-        return;
-    }
-}
-
-/* Compute the layout facts of one struct (syntax.md §4.6): fields in
-   declaration order, each at its natural alignment (1/2/4/8 by primitive
-   width, 8 for pointers and composites); struct alignment is the max
-   field alignment; the size is rounded up to it. Checks every field type,
-   rejects duplicate field names, and rejects recursive layouts through the
-   state machine (state 1 = computing). */
-static int struct_layout(Sema *sm, SemaStruct *st, Span sp)
-{
-    const Decl *d = st->decl;
-    u32 off = 0;
-    u32 align = 1;
-    u32 i;
-
-    if (st->state == 2)
-        return 1;
-    if (st->state == 1) {
-        fail_named(sm, sp, "recursive struct '", st->name, "'");
-        return 0;
-    }
-    st->state = 1;
-    for (i = 0; i < d->u.strct.nfields; i++) {
-        const Field *f = &d->u.strct.fields[i];
-        u32 fs, fa;
-        u32 j;
-        for (j = 0; j < i; j++) {
-            if (slice_eq(sm->src, f->name, d->u.strct.fields[j].name)) {
-                fail_named(sm, sp, "duplicate name '", f->name, "'");
-                return 0;
-            }
-        }
-        /* the construct name is reserved (syntax.md §8.8): not a field
-           name either; member names carry no span, so the report is at
-           the declaration's span */
-        if (name_is(sm->src, f->name, "size_of")) {
-            fail_named(sm, sp, "'", f->name, "' is a reserved name");
-            return 0;
-        }
-        if (!check_type(sm, f->ty, sp, CTX_LET))
-            return 0;
-        type_size_align(sm, f->ty, &fs, &fa);
-        if (fs == 0 || fa == 0) {
-            fail_static(sm, sp, "struct type too large");
-            return 0;
-        }
-        if (fa > align)
-            align = fa;
-        {
-            u32 start = off;
-            if (start % fa != 0) {
-                u32 gap = fa - (start % fa);
-                if (start > 0xFFFFFFFFu - gap) {
-                    fail_static(sm, sp, "struct type too large");
-                    return 0;
-                }
-                start += gap;
-            }
-            if (start > 0xFFFFFFFFu - fs) {
-                fail_static(sm, sp, "struct type too large");
-                return 0;
-            }
-            off = start + fs;
-        }
-    }
-    {
-        u32 size = off;
-        if (size % align != 0) {
-            u32 gap = align - (size % align);
-            if (size > 0xFFFFFFFFu - gap) {
-                fail_static(sm, sp, "struct type too large");
-                return 0;
-            }
-            size += gap;
-        }
-        st->size = size;
-    }
-    st->align = align;
-    st->state = 2;
-    return 1;
-}
+/* ---------------- struct literal checks (syntax.md §4.6) ---------------- */
 
 /* Count and field-name checks shared by local and global struct literal
    initializers (syntax.md §4.6: a full explicit field list in declaration
@@ -1432,7 +1187,7 @@ static int struct_lit_names(Sema *sm, const SemaStruct *st, const Expr *lit)
     return 1;
 }
 
-/* ---------------- union resolution and layout (syntax.md §4.7) ---------------- */
+/* ---------------- union literal and member checks (syntax.md §4.7) ---------------- */
 
 /* Is t a union type? 1 when t names a union declaration: the row's
    is_union flag selects the layout rule (sema.h SemaStruct). */
@@ -1474,101 +1229,6 @@ static const SemaMember *union_lit_member(Sema *sm, const SemaStruct *row,
             return &row->members[i];
     fail_named(sm, lit->span, "unknown member '", fi->name, "'");
     return NULL;
-}
-
-/* Compute the layout-facts row of one union (sema.h: the exact checks and
-   messages): member facts in declaration order, one arena bump, then size
-   and align — every member at offset 0, alignment = max member alignment,
-   size = the largest member rounded up to it — with the declaration
-   checks: duplicate member names, member type resolution, and the shared
-   recursion check. Member names carry no span, so every rejection reports
-   the declaration's span (row->decl->span). Member facts recorded before a
-   later check here rejects stand; state leaves 1 only when every check
-   passed. Returns 0 on success, 1 when the first error was recorded
-   here. sp is the span of the construct the check runs for, threaded
-   like struct_layout's: the shared recursion check reports the
-   re-entered declaration at the span of the computation that walked
-   into it. */
-static int union_layout(Sema *sm, SemaStruct *st, Span sp)
-{
-    const Decl *d = st->decl;
-    u32 maxs = 0;
-    u32 align = 1;
-    u32 i, j;
-
-    if (sm->err)
-        return 1;
-    if (st->state == 2)
-        return 0;
-    if (st->state == 1) {
-        fail_named(sm, sp, "recursive struct '", st->name, "'");
-        return 1;
-    }
-    st->state = 1;
-    st->members = NULL;
-    st->nmembers = 0;
-    if (d->u.strct.nfields > 0) {
-        st->members = arena_alloc(&sm->arena,
-                                  (u64)d->u.strct.nfields * sizeof(SemaMember));
-        if (st->members == NULL) {
-            fail_static(sm, sp, "program too large");
-            return 1;
-        }
-    }
-    for (i = 0; i < d->u.strct.nfields; i++) {
-        const Field *f = &d->u.strct.fields[i];
-        u32 fs, fa;
-        for (j = 0; j < i; j++) {
-            if (slice_eq(sm->src, f->name, d->u.strct.fields[j].name)) {
-                fail_named(sm, sp, "duplicate member '", f->name, "'");
-                return 1;
-            }
-        }
-        /* the construct name is reserved (syntax.md §8.8): not a member
-           name either, reported at the declaration's span */
-        if (name_is(sm->src, f->name, "size_of")) {
-            fail_named(sm, sp, "'", f->name, "' is a reserved name");
-            return 1;
-        }
-        if (!check_type(sm, f->ty, sp, CTX_LET))
-            return 1;
-        type_size_align(sm, f->ty, &fs, &fa);
-        if (fs == 0 || fa == 0) {
-            fail_static(sm, sp, "struct type too large");
-            return 1;
-        }
-        st->members[i].name = f->name;
-        st->members[i].ty = f->ty;
-        st->members[i].size = fs;
-        st->members[i].align = fa;
-        st->nmembers = i + 1;
-        if (fa > align)
-            align = fa;
-        if (fs > maxs)
-            maxs = fs;
-    }
-    {
-        u32 size = maxs;
-        if (size % align != 0) {
-            u32 gap = align - (size % align);
-            if (size > 0xFFFFFFFFu - gap) {
-                fail_static(sm, sp, "struct type too large");
-                return 1;
-            }
-            size += gap;
-        }
-        st->size = size;
-    }
-    st->align = align;
-    st->state = 2;
-    return 0;
-}
-
-/* The pinned entry (sema.h): the declaration's own span, like every
-   caller that is not in the middle of a type check. */
-int sema_check_union_decl(Sema *sm, const SemaStruct *row)
-{
-    return union_layout(sm, (SemaStruct *)row, row->decl->span);
 }
 
 /* Resolve one member access on a union-typed base (sema.h: the exact
@@ -1640,7 +1300,7 @@ int sema_check_union_lit(Sema *sm, const Expr *lit, const SemaStruct *row)
    are fine. Array elements inherit the value-ness of the array, so a
    struct or union element of a value array computes its layout; under a
    pointer nothing does. */
-static int check_type(Sema *sm, const Type *t, Span sp, int ctx)
+int check_type(Sema *sm, const Type *t, Span sp, int ctx)
 {
     if (sm->err)
         return 0;

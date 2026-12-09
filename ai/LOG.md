@@ -53,3 +53,8 @@ T52 Corpus check runs every a[2-9]_*.pomeha; header comments of test files updat
 T53 README to v0.4
 T54 docs/architecture.md section 2 to the real module layout
 T55 Remove dead cg_union_field
+T56 Stack-argument byte-pattern unit tests (files: tests/test_codegen_stack.c)
+T57 Composite-alignment byte-pattern unit tests (files: tests/test_codegen_align.c)
+T58 UEFI runtime check for stack args and alignment (files: tests/uefi_main.pomeha, tools/uefi_check.sh)
+T59 Split codegen.c: layout area out (files: src/codegen.c, src/codegen_internal.h, src/codegen_layout.c)
+T60 Split sema.c: layout area out (files: src/sema.c, src/sema_internal.h, src/sema_layout.c)
