@@ -61,3 +61,4 @@ T60 Split sema.c: layout area out (files: src/sema.c, src/sema_internal.h, src/s
 T61 Codegen consumes sema layout facts (files: src/codegen_layout.c, docs/backend.md, src/codegen.h, src/main.c)
 T62 Composite overflow checks in sema (files: src/sema_layout.c, tests/test_sema_limits.c, tools/limits_check.sh)
 T63 --dump-ast deep-type regression (files: tools/dumpast_check.sh)
+T64 Document composite overflow rejection (files: docs/syntax.md)

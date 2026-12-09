@@ -7,7 +7,7 @@ docs/architecture.md | 112L 9K | Pipeline, the implemented src/ module layout (w
 docs/ast.md | 394L 41K | AST node and token design v0.4: kinds, fixed C11 layouts, memory model; EX_SIZE_OF: sema validates operand, codegen folds size.
 docs/backend.md | 142L 16K | Pipeline section: stage 4 consumes the sema layout-fact rows; bytes identical; formula is the no-rows fallback.
 docs/selfhosting.md | 218L 37K | Self-hosting design and porting plan: language needs of the compiler, additions A1-A4, porting order, section 8 review items D1-D8 with recorded outcomes (resolved 2026-12-06).
-docs/syntax.md | 708L 51K | Language spec pomeha v0.4: lexical syntax, types with struct (4.6) and union (4.7), bindings, expressions, size_of (8.8), section 13 record.
+docs/syntax.md | 709L 51K | Language spec pomeha v0.4: lexing, types with struct (4.6) and union (4.7) incl. layout overflow rejection, bindings, expressions, size_of (8.8).
 docs/testing.md | 47L 4K | Test layers (unit, UEFI, Linux, corpus), real directory layout, how to add and run tests, check.sh chain.
 src/codegen.c | 2520L 89K | Stage 4 x86_64 emitter: encoder, per-run state cg, fixups, expression and function emission; composite layout lives in codegen_layout.c.
 src/codegen.h | 250L 13K | Declares codegen_set_sema: publishes stage 3 layout-fact rows to stage 4 for the run.
@@ -23,7 +23,7 @@ src/pe.c | 293L 12K | UEFI descriptor values and PE32+ writer: layout, one fixup
 src/sema.c | 2336L 76K | Stage-3 semantic checks: name resolution, constants, expression typing, statements, union literal and member checks, size_of; layout lives in sema_layout.c.
 src/sema.h | 306L 17K | Sema interface: struct and union layout-fact rows, union check entry points, size_of check entry point and rule set (ast.md §5).
 src/sema_internal.h | 137L 4K | Stage-3 shared file-static internals: first-error recording and err_buf helpers, slice_eq, name_is, check_type context enum and layout prototypes.
-src/sema_layout.c | 292L 10K | Composite layout area: struct and union resolution, type_size_align, struct field-offset accumulation, union layout facts and union size, sema_check_union_decl. (outdated: the file was edited after this summary was written)
+src/sema_layout.c | 292L 10K | Composite layout area: struct and union resolution, type_size_align, struct field-offset accumulation, union layout facts and union size, sema_check_union_decl.
 tests/linux_main.pomeha | 17L 1K | Linux integration sample: main returns i32 40+2 computed at run time; expected exit code 42 in a comment.
 tests/selfhost/corpus/a1_struct_decl.pomeha | 41L 2K | Corpus program: struct declarations with primitive, pointer, array and nested fields, full initializers, field access and assignment; expected Linux exit code 0.
 tests/selfhost/corpus/a1_struct_errors.pomeha | 101L 3K | Corpus of 11 struct error cases with exact stderr texts; case 1 active, the rest commented out.
@@ -44,7 +44,7 @@ tests/test_parser.c | 1691L 68K | Parser unit tests for the v0.4 grammar: node s
 tests/test_parser_union.c | 639L 22K | Parser unit tests for unions: member type shapes, literals, field access, exact parser error spans and messages.
 tests/test_pe.c | 292L 10K | Unit tests for the PE32+ writer: headers, section layout, ABS64 patch value, .reloc blocks (sorted sites, padding, directory 5), repeated writes, error messages.
 tests/test_sema.c | 1583L 72K | test_structs, test_unions and test_size_of: accept paths plus exact spans and messages for every §4.6, §4.7 and §8.8 rejection.
-tests/test_sema_limits.c | 183L 6K | Unit tests for the composite size and offset limits: struct accumulation, union size, array bound, positioned errors, u32 boundary. (outdated: the file was edited after this summary was written)
+tests/test_sema_limits.c | 183L 6K | Unit tests for the composite size and offset limits: struct accumulation, union size, array bound, positioned errors, u32 boundary.
 tests/uefi_main.pomeha | 45L 2K | UEFI integration sample: 42 store, sum7 stack-argument call, run-time composite alignment offsets at documented fixed addresses.
 tools/check.sh | 1L 1K | Full check chain: build.sh test, then tools/linux_check.sh, tools/corpus_check.sh and tools/uefi_check.sh; stops at the first failure.
 tools/corpus_check.sh | 63L 2K | Builds the compiler, then compiles every tests/selfhost/corpus/a[2-9]_*.pomeha for Linux (run, exit 0) and UEFI (compile); stops at the first failure.
