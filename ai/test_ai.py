@@ -7,7 +7,7 @@ Every test builds its own throwaway git repository (temp dir), installs the
 workflow system (the ai/ folder) into it and drives the real
 command line. Interactive [y/N] prompts are answered through a pty.
 """
-import json, os, pty, shutil, subprocess, sys, tempfile, termios, unittest, zipfile
+import json, os, pty, shutil, subprocess, sys, tempfile, termios, time, unittest, zipfile
 from pathlib import Path
 
 TEMPLATE = Path(__file__).resolve().parents[1]
@@ -282,6 +282,101 @@ class WaveTest(unittest.TestCase):
                    self.new_file_section("ai/summaries/T0-s1.txt", "src/app.py | demo entry\nREADME.md | docs\n"))
         r = self.tool("next")
         self.assertIn("git apply --recount ai/patches/summarize.patch", r.stdout)
+
+    # ---- outdated summaries (files edited by hand after their summary) --------
+
+    def commit_days_ago(self, days, msg="hand edit", amend=False):
+        """Commit everything with a committer date `days` days in the past (commit times have 1 s resolution)."""
+        when = f"{int(time.time() - days * 86400)} +0000"
+        env = {**os.environ, "GIT_COMMITTER_DATE": when, "GIT_AUTHOR_DATE": when}
+        self.git("add", "-A")
+        args = ["commit", "-q", "--amend", "--no-edit"] if amend else ["commit", "-qm", msg]
+        r = subprocess.run(["git", *args], cwd=self.repo, capture_output=True, text=True, env=env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def project_with_old_base(self):
+        self.setup_project()
+        (self.repo / "ai" / "TASKS.md").unlink()  # no plan: next goes on to planning
+        self.git("add", "-A")
+        self.commit_days_ago(10, amend=True)
+
+    def test_hand_edit_marks_summary_outdated(self):
+        self.project_with_old_base()
+        self.assertIn("Health: OK", self.tool("status").stdout)
+        self.write("src/app.py", "def main():\n    print('by hand')\n")  # uncommitted edit
+        out = self.tool("status").stdout
+        self.assertIn("older than their files", out)
+        self.assertIn("src/app.py", out)
+        self.tool("index")
+        row = [ln for ln in self.read("ai/INDEX.md").splitlines() if ln.startswith("src/app.py")][0]
+        self.assertIn("(outdated:", row)
+        self.assertNotIn("(outdated:", [ln for ln in self.read("ai/INDEX.md").splitlines()
+                                        if ln.startswith("README.md")][0])
+
+    def test_committed_hand_edit_marks_summary_outdated(self):
+        self.project_with_old_base()
+        self.write("src/app.py", "def main():\n    print('by hand')\n")
+        self.commit_days_ago(5)
+        self.assertIn("src/app.py", self.tool("status").stdout.split("older than their files")[1])
+
+    def test_commit_with_ai_files_is_not_a_hand_edit(self):
+        # what `done` commits (the file together with ai/ bookkeeping) is the tool's own change
+        self.project_with_old_base()
+        self.write("src/app.py", "def main():\n    print('wave')\n")
+        self.write("ai/LOG.md", "T1 change app (files: src/app.py)\n")
+        self.commit_days_ago(5)
+        self.assertNotIn("older than their files", self.tool("status").stdout)
+
+    def test_wave_done_leaves_summaries_current(self):
+        self.prepare_applied_wave()
+        self.assertEqual(self.tool("done").returncode, 0)
+        self.assertNotIn("older than their files", self.tool("status").stdout)
+
+    def test_next_notes_outdated_and_resummarize_packs_them(self):
+        self.project_with_old_base()
+        self.write("src/app.py", "def main():\n    print('by hand')\n")
+        self.commit_days_ago(5)
+        r = self.tool("next")
+        self.assertIn("--resummarize", r.stdout)
+        self.assertFalse((self.repo / "ai" / "_packs" / "summarize.zip").exists())  # only a note, no extra round
+        r = self.tool("next", "--resummarize")
+        self.assertIn("have a summary older than the file", r.stdout)
+        with zipfile.ZipFile(self.repo / "ai" / "_packs" / "summarize.zip") as z:
+            names = z.namelist()
+        self.assertIn("src/app.py", names)
+        self.assertNotIn("README.md", names)
+
+    def test_resummarize_patch_is_applied_not_dropped(self):
+        self.project_with_old_base()
+        self.write("src/app.py", "def main():\n    print('by hand')\n")
+        self.commit_days_ago(5)
+        self.tool("next", "--resummarize")
+        self.write("ai/patches/summarize.patch",
+                   self.new_file_section("ai/summaries/T0-s1.txt", "src/app.py | demo entry, edited"))
+        r = self.tool("next")  # plain next: the saved patch must still be offered, not deleted
+        self.assertIn("git apply --recount ai/patches/summarize.patch", r.stdout)
+        self.assertTrue((self.repo / "ai" / "patches" / "summarize.patch").exists())
+        self.assertEqual(self.git("apply", "--recount", "ai/patches/summarize.patch").returncode, 0)
+        self.tool("next")
+        self.assertFalse((self.repo / "ai" / "patches" / "summarize.patch").exists())
+        self.assertNotIn("older than their files", self.tool("status").stdout)
+
+    def test_compact_warns_about_outdated_summaries(self):
+        self.project_with_old_base()
+        self.write("src/app.py", "def main():\n    print('by hand')\n")
+        self.commit_days_ago(5)
+        r = self.tool("compact")
+        self.assertIn("older than their files", r.stdout)
+        self.assertIn("--resummarize", r.stdout)
+
+    def test_outdated_helpers_handle_empty_and_unknown_paths(self):
+        self.project_with_old_base()
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("ai_repo", self.repo / "ai" / "ai.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        self.assertEqual(mod.last_changes(set()), {})
+        self.assertEqual(mod.outdated_summaries(["not/tracked.py"]), [])
 
     # ---- P0-3: test.cmd chaining ---------------------------------------------
 
@@ -742,12 +837,128 @@ class WaveTest(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout)
         self.assertIn("SKIPPED", r.stdout)
         self.assertIn("NOT VERIFIED", r.stdout)
-        self.assertEqual(self.state()["skipped"], ["python check_skip.py"])
+        self.assertEqual(self.state()["skipped"], [["tests", "python check_skip.py"]])
         st = self.tool("status")
         self.assertIn("NOT VERIFIED", st.stdout)
-        r = self.tool("done")
+        r = self.tool("done", answers=["y"])
         self.assertEqual(r.returncode, 0, r.stdout)
         self.assertIn("NOT VERIFIED", self.read("ai/LOG.md"))
+        self.assertIn("NOT VERIFIED", self.git("log", "-1", "--format=%B").stdout)
+
+    def test_done_gate_for_skipped_checks(self):
+        self.write("check_skip.py", "import sys\nsys.exit(77)\n")
+        self.git("add", "-A")
+        self.setup_project(task_check="python check_skip.py")
+        self.run_next_until_applied(apply=False)
+        self.assertEqual(self.tool("integrate", answers=["y", "y"]).returncode, 0)
+        r = self.tool("done")  # no terminal
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("Refusing to archive with unverified checks", r.stdout + r.stderr)
+        self.assertTrue((self.repo / "ai" / "TASKS.md").exists())
+        r = self.tool("done", answers=["n"])
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("Not archived", r.stdout + r.stderr)
+        self.assertIn("Check: line of a task was skipped", r.stdout)
+        self.assertTrue((self.repo / "ai" / "TASKS.md").exists())
+        r = self.tool("done", "--allow-skipped")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertFalse((self.repo / "ai" / "TASKS.md").exists())
+
+    def test_done_refuses_when_wave_was_undone_by_hand(self):
+        self.prepare_applied_wave()
+        self.git("checkout", "--", "src/app.py")
+        r = self.tool("done")
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+        self.assertIn("no longer in the working tree", r.stdout)
+        self.assertIn("T1.patch is not applied", r.stdout)
+        self.assertTrue((self.repo / "ai" / "TASKS.md").exists())
+
+    def test_done_allows_later_hand_edits_of_the_wave_files(self):
+        self.prepare_applied_wave()
+        self.write("src/app.py", "def main():\n    print('v2 tweaked by hand')\n")
+        r = self.tool("done")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_done_reruns_checks_when_test_cmd_changed_after_integrate(self):
+        self.prepare_applied_wave()
+        self.write("ai/test.cmd", FAIL + "\n")
+        r = self.tool("done", answers=["y", "y"])
+        self.assertIn("Running tests", r.stdout)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertTrue((self.repo / "ai" / "TASKS.md").exists())
+
+    def test_approval_prompt_warns_about_scripts_changed_by_the_wave(self):
+        self.setup_project(test_cmd="sh tools/x.sh")
+        self.write("ai/TASKS.md", "# Wave 1\n\n## T1 change app\nFiles: src/app.py, tools/x.sh (new)\n"
+                   "Read:\nDo: change greeting.\nCheck: -\n")
+        self.git("add", "-A")
+        self.git("commit", "-qm", "plan")
+        self.tool("next")
+        self.write("ai/patches/T1.patch", self.t1_text() + self.new_file_section("tools/x.sh", "exit 0"))
+        r = self.tool("integrate", answers=["y"])
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertIn("changed in the working tree and may be run by this command: tools/x.sh", r.stdout)
+
+    def test_plan_staleness_uses_git_time_not_mtime(self):
+        self.setup_project()
+        self.git("add", "-A")
+        self.git("commit", "-qm", "plan")
+        clone = self.base / "clone"
+        subprocess.run(["git", "clone", "-q", str(self.repo), str(clone)], check=True)
+        t = os.stat(clone / "src" / "app.py").st_mtime + 100  # a checkout may stamp files in any order
+        os.utime(clone / "src" / "app.py", (t, t))
+        r = subprocess.run([sys.executable, "ai/ai.py", "next"], cwd=clone, capture_output=True, text=True)
+        self.assertNotIn("changed after the plan", r.stdout)
+        # a real later commit does count
+        time_later = "2099-01-01T00:00:00+00:00"
+        self.write("src/app.py", "def main():\n    print('later')\n")
+        self.git("add", "-A")
+        subprocess.run(["git", "commit", "-qm", "later", "--date", time_later], cwd=self.repo,
+                       env={**os.environ, "GIT_COMMITTER_DATE": time_later}, check=True)
+        r = self.tool("next")
+        self.assertIn("src/app.py changed after the plan was written", r.stdout)
+
+    def test_replan_keeps_files_read_and_check_in_backlog(self):
+        self.setup_project()
+        self.write("ai/TASKS.md", "# Wave 1\n\n## T1 change app\nFiles: src/app.py\nRead: README.md\n"
+                   "Do: change the greeting\nand keep the signature.\nCheck: python check_ok.py\n")
+        r = self.tool("replan")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        bl = self.read("ai/BACKLOG.md")
+        self.assertIn("change the greeting and keep the signature.", bl)
+        self.assertIn("| Files: src/app.py | Read: README.md | Check: python check_ok.py", bl)
+
+    def test_status_does_not_write_index(self):
+        self.setup_project()
+        (self.repo / "ai" / "TASKS.md").unlink()
+        self.assertFalse((self.repo / "ai" / "INDEX.md").exists())
+        r = self.tool("status")
+        self.assertIn("INDEX.md is out of date", r.stdout)
+        self.assertFalse((self.repo / "ai" / "INDEX.md").exists())
+        self.tool("index")
+        self.assertNotIn("out of date", self.tool("status").stdout)
+
+    def test_doc_names_are_checked_against_sources(self):
+        self.setup_project()
+        (self.repo / "ai" / "TASKS.md").unlink()
+        self.write("src/cli.py", "import sys\nFLAG = '--verbose'\ndef run_all():\n    pass\n")
+        self.write("README.md", "# Demo\n\nUse `--verbose`, `--quiet`, `run_all()`, `build_index()`, "
+                   "`snake_case` and `max_len_x`.\n")
+        r = self.tool("status")
+        self.assertIn("flag/function name(s) in docs occur in no source file", r.stdout)
+        drift = self.drift_from_audit()
+        for gone in ("--quiet", "build_index", "snake_case", "max_len_x"):
+            self.assertIn(f"`{gone}`", drift)
+        for ok in ("--verbose", "run_all"):
+            self.assertNotIn(f"`{ok}`", drift)
+        self.write("ai/drift_ignore.txt", "# planned\n--quiet\nbuild_index\nsnake_case\nmax_len_x\n")
+        self.assertIn("Health: OK", self.tool("status").stdout)
+
+    def drift_from_audit(self):
+        r = self.tool("audit")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        with zipfile.ZipFile(self.repo / "ai" / "_packs" / "audit-1.zip") as z:
+            return z.read("DRIFT.txt").decode()
 
     def test_missing_command_is_a_clean_failure(self):
         self.setup_project(test_cmd="no_such_tool_xyz --flag")

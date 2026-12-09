@@ -11,3 +11,4 @@ Do:
 3a. If the cause is a real bug in the code and a test file is in the archive and allowed, extend it with a test that fails without your fix; if no test file is available, say in the last lines which test is missing.
 4. If the role of a file changed, add the summaries file named in META.md (format in ai/README.md); otherwise do not create it.
 5. After the patch, at most 5 lines: root cause, which task introduced it, anything you could not verify.
+6. If the root cause is a mistake that a later worker could easily repeat and PROJECT.md does not already forbid it, add ONE more line after those: `Do not: <one rule, at most 20 words>`. The user decides whether it goes into PROJECT.md. Skip the line for one-off slips.

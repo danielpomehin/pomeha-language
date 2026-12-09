@@ -42,7 +42,7 @@ tests/uefi_main.pomeha | 18L 1K | Minimal UEFI integration sample: main stores u
 tools/check.sh | 1L 1K | Full check chain: build.sh test, then tools/linux_check.sh, tools/corpus_check.sh and tools/uefi_check.sh; stops at the first failure.
 tools/corpus_check.sh | 63L 2K | Builds the compiler, then compiles every tests/selfhost/corpus/a[2-9]_*.pomeha for Linux (run, exit 0) and UEFI (compile); stops at the first failure.
 tools/linux_check.sh | 45L 2K | Linux integration check: builds the compiler, compiles tests/linux_main.pomeha with --target linux, makes it executable, runs it natively, requires exit code 42.
-tools/uefi_check.sh | 85L 3K | UEFI integration check: builds the image, boots QEMU+OVMF per docs/testing.md, polls the result address with pmemsave, compares bytes, nonzero exit on mismatch.
+tools/uefi_check.sh | 97L 4K | UEFI integration check: builds the image, boots QEMU+OVMF per docs/testing.md, polls the result address with pmemsave, compares bytes, nonzero exit on mismatch.
 
 # Not packed: too large or not UTF-8. Ask for these by path if needed.
 logo.png | 2K | not UTF-8 text

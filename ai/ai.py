@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Run from the project root: python ai/ai.py <command>
 
-  next             decide the next step and prepare archive(s) for the AI (use this)
+  next [--resummarize]  decide the next step and prepare archive(s) for the AI (use this);
+                   --resummarize also packs files whose summary is older than the file (edited outside waves)
   status           short overview: archived waves, plan, patch states (builds no archives)
   integrate [--dry-run]  apply the current wave patch, run checks, and roll back automatically on failure
-  done [--no-commit] [--skip-tests] [--dry-run]  after successful integration: archive the wave and make a
+  done [--no-commit] [--skip-tests] [--dry-run] [--allow-skipped]  after successful integration: archive the wave and make a
                    git commit (--no-commit: archive only). Checks are skipped only when
                    `integrate` recorded a pass for exactly the current patch hashes.
   rollback [--dry-run]  undo the applied patches of the current wave (before `done`)
@@ -37,6 +38,7 @@ MAX_WAVES, MAX_PER_WAVE, MAX_TASKS = 3, 5, 12
 LOG_TAIL = 40  # LOG.md lines packed into each archive
 LOG_KEEP = 40  # newest task entries `compact` leaves untouched
 SUMS_KEEP = 30  # summary files after which status suggests `compact`
+STALE_TOL = 2   # seconds: commit times have 1 s resolution; the files of one applied patch are written one by one
 SKIP_RC = 77   # a check that exits with this code is reported as skipped (tool missing), not failed
 rel = lambda p: Path(p).relative_to(ROOT).as_posix()
 TEST_CMD = "ai/test.cmd"
@@ -50,6 +52,24 @@ SHELL_META = re.compile(r"[|;&<>`$()]")
 RENAME_COPY = re.compile(r"(?m)^(rename|copy) (?:from|to) ")
 BAD_MODE = re.compile(r"(?m)^new (?:file )?mode (?!100(?:644|755)\b)(\S+)")
 
+SCRIPTISH = re.compile(r"\.(sh|cmd|bat|mk|ps1)$|(^|/)Makefile$|(^|/)(tools|scripts)/")
+
+
+def changed_scripts(argv):
+    """Uncommitted changes (a just applied wave) in scripts that a command may run. The y/N prompt
+    shows only the command line, not what the script it starts now contains."""
+    r = subprocess.run(["git", "status", "--porcelain", "-uall"], cwd=ROOT, capture_output=True, text=True)
+    argv = {a[2:] if a.startswith("./") else a for a in argv}
+    out = []
+    for ln in r.stdout.splitlines():
+        path = ln[3:].strip().strip('"')
+        if " -> " in path or path.startswith("ai/"):
+            continue
+        if path in argv or SCRIPTISH.search(path):
+            out.append(path)
+    return out
+
+
 def run_checked_command(command, label):
     """Run a simple executable + arguments only; require interactive approval."""
     if SHELL_META.search(command):
@@ -58,6 +78,10 @@ def run_checked_command(command, label):
     if not argv:
         return 0, ""
     print(f"\nCommand requested ({label}):\n  {command}")
+    risky = changed_scripts(argv)
+    if risky:
+        print("  note: these files are changed in the working tree and may be run by this command: "
+              + ", ".join(risky[:8]) + (" ..." if len(risky) > 8 else ""))
     if not sys.stdin.isatty():
         raise RuntimeError("Refusing to run configured commands without an interactive terminal.")
     if input("Run this command? [y/N] ").strip().lower() not in {"y", "yes"}:
@@ -101,27 +125,63 @@ def clear_state():
         ALLOWED_FILE.unlink()
 
 
-def record_applied(ids, names):
-    """Remember that this wave was verified as applied (task ids + wave patch hashes)."""
+def file_hash(p):
+    fp = ROOT / p
+    return sha256_file(fp) if fp.is_file() else ""
+
+
+def snapshot(paths):
+    return {p: file_hash(p) for p in paths}
+
+
+def record_applied(ids, names, pre=None):
+    """Remember that this wave was verified as applied (task ids + wave patch hashes).
+    `pre` is the snapshot of the files the wave changes taken BEFORE it was applied: with it
+    `done` can tell later that the changes were undone by hand (file back in its pre-wave state)."""
     st = load_state()
     hashes = patch_hashes()
+    if st.get("tasks") != ids:
+        st.pop("files", None)
     st["tasks"] = ids
     st["applied"] = {n: hashes[n] for n in names if n in hashes}
+    if pre is not None:
+        st["files"] = {p: [h, file_hash(p)] for p, h in pre.items()}
     save_state(st)
+
+
+def undone_files(st):
+    """Files the recorded wave changed that are back in their pre-wave state."""
+    return sorted(p for p, (pre, post) in (st.get("files") or {}).items()
+                  if pre != post and file_hash(p) == pre)
+
+
+def checks_signature(tasks):
+    """Hash of everything that decides which checks run: ai/test.cmd and the tasks' Check lines."""
+    tc = CTX / "test.cmd"
+    h = hashlib.sha256(tc.read_bytes() if tc.exists() else b"")
+    for t in sorted(tasks):
+        h.update(("\0" + t + "\0" + tasks[t]["check"]).encode())
+    return h.hexdigest()
 
 
 SKIPPED = []  # (label, command) of the checks the last run_checks reported as skipped
 
 
-def record_checks_passed():
+def record_checks_passed(tasks):
     st = load_state()
     st["checks"] = patch_hashes()
-    st["skipped"] = [c for _, c in SKIPPED]
+    st["sig"] = checks_signature(tasks)
+    st["skipped"] = [list(x) for x in SKIPPED]
     save_state(st)
 
 
-def skipped_note(cmds):
-    return ("NOT VERIFIED (skipped, exit %d): " % SKIP_RC) + "; ".join(cmds)
+def norm_skipped(raw):
+    """[(label, command)] from the state file (older records held bare command strings)."""
+    return [tuple(x) if isinstance(x, (list, tuple)) else ("tests", x) for x in raw or []]
+
+
+def skipped_note(pairs):
+    return ("NOT VERIFIED (skipped, exit %d): " % SKIP_RC) + "; ".join(f"{l}: {c}" for l, c in pairs)
 
 
 def wave_patch_names(tasks):
@@ -170,7 +230,11 @@ def verify_wave_applied(tasks):
     hashes = patch_hashes()
     rec = st.get("applied") or {}
     if st.get("tasks") == ids and rec and all(hashes.get(n) == h for n, h in rec.items()):
-        return True  # an earlier run verified this exact wave as applied
+        gone = undone_files(st)
+        if not gone:
+            return True  # an earlier run verified this exact wave as applied
+        print("The recorded wave is no longer in the working tree (back in the pre-wave state): "
+              + ", ".join(gone[:5]) + (" ..." if len(gone) > 5 else ""))
     merged = PATCHES / "merged.patch"
     if merged.is_file() and already_applied(merged):
         record_applied(ids, wave_patch_names(tasks))
@@ -367,12 +431,13 @@ def _candidate_files():
     return sorted(set(paths))
 
 
-def scan_project():
+def scan_project(cand=None):
     """Files that are packed and indexed, plus {path: reason} for the skipped ones
     (too large for the archives or not UTF-8 text). The skipped files must still be
-    visible: INDEX.md lists them so the AI can ask for them by path."""
+    visible: INDEX.md lists them so the AI can ask for them by path.
+    `cand` is an already known candidate list (saves a git call)."""
     res, skipped = [], {}
-    for p in _candidate_files():
+    for p in (_candidate_files() if cand is None else cand):
         fp, parts = ROOT / p, Path(p).parts
         if parts[0] == "ai" or p in SKIP_FILES or any(x in SKIP for x in parts) or not fp.is_file():
             continue
@@ -389,8 +454,8 @@ def scan_project():
     return res, skipped
 
 
-def project_files():
-    return scan_project()[0]
+def project_files(cand=None):
+    return scan_project(cand)[0]
 
 
 def num_key(f):
@@ -398,26 +463,35 @@ def num_key(f):
     return (ints, bool(ints) and f.name != f"T{ints[0]}.txt", f.name)
 
 
-def load_sums():
+def load_sums_src():
+    """{path: (summary, summaries file it comes from)}; a later file overrides an earlier one."""
     d = {}
     if SUMS.is_dir():
         for f in sorted(SUMS.glob("*.txt"), key=num_key):
             for line in f.read_text(encoding="utf-8").splitlines():
                 if " | " in line:
                     p, s = line.split(" | ", 1)
-                    d[p.strip()] = s.strip()
+                    d[p.strip()] = (s.strip(), f)
     return d
 
 
-def cmd_index():
+def load_sums():
+    return {p: v[0] for p, v in load_sums_src().items()}
+
+
+def build_index():
+    """(text, files without summary): what INDEX.md should contain now. Writes nothing."""
     files, skipped = scan_project()
     sums, lines, missing = load_sums(), ["# INDEX (generated by ai/ai.py; path | lines and KB | summary)", ""], []
+    old = set(outdated_summaries(files))
     for p in files:
         n = len((ROOT / p).read_text(encoding="utf-8").splitlines())
         kb = max(1, round((ROOT / p).stat().st_size / 1024))
         s = sums.get(p)
         if not s:
             s = "(no summary)"; missing.append(p)
+        elif p in old:
+            s += " (outdated: the file was edited after this summary was written)"
         lines.append(f"{p} | {n}L {kb}K | {s}")
     if skipped:
         lines.append("")
@@ -425,8 +499,13 @@ def cmd_index():
         for p in sorted(skipped):
             kb = max(1, round((ROOT / p).stat().st_size / 1024))
             lines.append(f"{p} | {kb}K | {skipped[p]}")
+    return "\n".join(lines) + "\n", missing
+
+
+def cmd_index():
+    text, missing = build_index()
     CTX.mkdir(exist_ok=True)
-    (CTX / "INDEX.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    (CTX / "INDEX.md").write_text(text, encoding="utf-8")
     return missing
 
 
@@ -534,30 +613,159 @@ def path_tokens(text):
     return out
 
 
-def docs_drift():
+def drift_ignored():
+    """Names the project declared intentional (planned or example names) in ai/drift_ignore.txt."""
+    f = CTX / "drift_ignore.txt"
+    if not f.exists():
+        return set()
+    return {ln.strip() for ln in f.read_text(encoding="utf-8").splitlines()
+            if ln.strip() and not ln.lstrip().startswith("#")}
+
+
+def docs_drift(cand=None):
     """[(doc, path)]: paths that project docs (*.md outside ai/) name but that do not exist."""
-    names = {Path(p).name for p in _candidate_files()}
-    out = []
-    for d in project_files():
+    cand = _candidate_files() if cand is None else cand
+    names = {Path(p).name for p in cand}
+    skip = drift_ignored()
+    missing = []
+    for d in project_files(cand):
         if not d.lower().endswith(".md"):
             continue
+        here = ROOT / Path(d).parent
         for t in path_tokens((ROOT / d).read_text(encoding="utf-8")):
-            here = ROOT / Path(d).parent
-            if "/" in t:
-                ok = (ROOT / t).exists() or (here / t).exists()
-            else:
-                ok = t in names or (ROOT / t).exists()
-            if not ok and subprocess.run(["git", "check-ignore", "-q", t], cwd=ROOT).returncode == 0:
-                ok = True  # generated or ignored paths (build output) legitimately do not exist
-            if not ok:
-                out.append((d, t))
+            ok = ((ROOT / t).exists() or (here / t).exists()) if "/" in t else (t in names or (ROOT / t).exists())
+            if not ok and t not in skip:
+                missing.append((d, t))
+    if missing:  # generated or ignored paths (build output) legitimately do not exist; one git call for all
+        r = subprocess.run(["git", "check-ignore", "--", *sorted({t for _, t in missing})], cwd=ROOT,
+                           capture_output=True, text=True)
+        ignored = {x.strip() for x in r.stdout.splitlines()}
+        missing = [(d, t) for d, t in missing if t not in ignored]
+    return missing
+
+
+def symbol_tokens(text):
+    """(flags, identifiers) that backticks in a doc name: `--flag`, `name(...)`, `snake_case`."""
+    text = re.sub(r"(?s)```.*?```", "", text)
+    flags, idents = [], []
+    for tok in re.findall(r"`([^`\n]+)`", text):
+        t = tok.strip()
+        m = re.fullmatch(r"(--[A-Za-z][\w-]*)(?:[= ].*)?", t)
+        if m:
+            flags.append(m.group(1))
+            continue
+        m = re.fullmatch(r"([A-Za-z_]\w{2,})\(.*\)", t)
+        if m:
+            idents.append(m.group(1))
+        elif len(t) >= 5 and re.fullmatch(r"[a-z][a-z0-9]*(?:_[a-z0-9]+)+", t):
+            idents.append(t)
+    return flags, idents
+
+
+def docs_symbol_drift(cand=None):
+    """[(doc, symbol)]: flags, functions and snake_case names that docs name in backticks but
+    that occur in no non-doc project file."""
+    files = project_files(cand)
+    words, flags = set(), set()
+    for f in files:
+        if f.lower().endswith(".md"):
+            continue
+        txt = (ROOT / f).read_text(encoding="utf-8")
+        words |= set(re.findall(r"[A-Za-z_]\w*", txt))
+        flags |= set(re.findall(r"--[A-Za-z][\w-]*", txt))
+    if not words:
+        return []
+    skip = drift_ignored()
+    out = []
+    for d in files:
+        if not d.lower().endswith(".md"):
+            continue
+        fl, idn = symbol_tokens((ROOT / d).read_text(encoding="utf-8"))
+        out += [(d, x) for x in dict.fromkeys(fl) if x not in flags and x not in skip]
+        out += [(d, x) for x in dict.fromkeys(idn) if x not in words and x not in skip]
     return out
 
 
-def stale_summaries():
+def stale_summaries(cand=None):
     """Summary lines about files that no longer exist."""
-    have = set(_candidate_files())
+    have = set(_candidate_files() if cand is None else cand)
     return sorted(p for p in load_sums() if p not in have)
+
+
+def last_changes(paths):
+    """{path: (time, outside)}: when each path last changed and whether that change was made outside
+    the tool's own bookkeeping, i.e. it is an uncommitted edit or its last commit touched nothing under
+    ai/ (a wave commit made by `done` always does). Paths git knows nothing about are left out."""
+    want, out = set(paths), {}
+    if not want:
+        return out
+    try:
+        st = subprocess.run(["git", "status", "--porcelain", "-z", "-uall"], cwd=ROOT,
+                            capture_output=True, text=True, encoding="utf-8", check=True).stdout
+    except Exception:
+        return out
+    dirty, toks, i = set(), st.split("\0"), 0
+    while i < len(toks):
+        t = toks[i]
+        i += 1
+        if len(t) > 3:
+            dirty.add(t[3:])
+            if t[0] in "RC":
+                i += 1  # a rename entry is followed by the old path
+    for p in want & dirty:
+        fp = ROOT / p
+        out[p] = (fp.stat().st_mtime if fp.exists() else 0, True)
+    left = want - set(out)
+    if not left:
+        return out
+    try:
+        proc = subprocess.Popen(["git", "-c", "core.quotepath=false", "log", "--format=%x01%ct", "--name-only",
+                                 "--no-renames"], cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                text=True, encoding="utf-8", errors="replace")
+    except Exception:
+        return out
+
+    def settle(ct, names):
+        outside = not any(n.startswith("ai/") for n in names)
+        for n in names:
+            if n in left:
+                out[n] = (ct, outside)
+                left.discard(n)
+
+    try:
+        ct, names = None, []
+        for line in proc.stdout:
+            line = line.rstrip("\n")
+            if line.startswith("\x01"):
+                if ct is not None:
+                    settle(ct, names)
+                    if not left:
+                        break
+                ct, names = int(line[1:]), []
+            elif line:
+                names.append(line)
+        else:
+            if ct is not None:
+                settle(ct, names)
+    finally:
+        proc.kill()
+        proc.wait()
+    return out
+
+
+def outdated_summaries(files=None):
+    """Files that were edited outside the waves (by hand: uncommitted, or in a commit without ai/ files)
+    after their summary was written. A wave changes a file and its summary together, so it never shows up
+    here. Only what git shows: a hand edit committed together with ai/ files is not noticed."""
+    src = load_sums_src()
+    mine = [p for p in (project_files() if files is None else files) if p in src]
+    ch = last_changes(set(mine) | {rel(src[p][1]) for p in mine})
+    out = []
+    for p in mine:
+        f, s = ch.get(p), ch.get(rel(src[p][1]))
+        if f and s and f[1] and f[0] > s[0] + STALE_TOL:
+            out.append(p)
+    return sorted(out)
 
 
 def log_max_id():
@@ -581,14 +789,25 @@ def diagnose():
     hi = max((int(x) for d in history_dirs() for x in re.findall(r"\d+", d.name)), default=0)
     if hi > c:
         out.append(f"counter.txt is {c} but ai/history has a wave up to T{hi}")
-    st = stale_summaries()
+    cand = _candidate_files()
+    st = stale_summaries(cand)
     if st:
         out.append(f"{len(st)} summary line(s) describe files that do not exist: {', '.join(st[:3])}"
                    + (" ..." if len(st) > 3 else ""))
-    dr = docs_drift()
+    od = outdated_summaries(project_files(cand))
+    if od:
+        out.append(f"{len(od)} summary line(s) are older than their files (edited outside waves): "
+                   + ", ".join(od[:3]) + (" ..." if len(od) > 3 else "")
+                   + "; python ai/ai.py next --resummarize packs them for a summarizer chat")
+    dr = docs_drift(cand)
     if dr:
         out.append(f"{len(dr)} path(s) in docs do not exist: "
                    + ", ".join(f"{t} (in {d})" for d, t in dr[:3]) + (" ..." if len(dr) > 3 else ""))
+    sy = docs_symbol_drift(cand)
+    if sy:
+        out.append(f"{len(sy)} flag/function name(s) in docs occur in no source file: "
+                   + ", ".join(f"{t} (in {d})" for d, t in sy[:3]) + (" ..." if len(sy) > 3 else "")
+                   + "; intentional names go into ai/drift_ignore.txt")
     loose = sorted(p.name for p in PATCHES.glob("*.patch")) if PATCHES.is_dir() else []
     if loose and not TASKS.exists() and PROJECT.exists():
         left = [n for n in loose if not re.match(r"(start-\d+|summarize)\.patch$", n)]
@@ -606,8 +825,18 @@ def diagnose():
     return out
 
 
+_DIGEST = []
+
+
 def digest_text():
-    """One short file for every archive: where the project stands, without reading the rest."""
+    """One short file for every archive: where the project stands, without reading the rest.
+    Built once per run: a command writes all its archives after its last change."""
+    if not _DIGEST:
+        _DIGEST.append(build_digest())
+    return _DIGEST[0]
+
+
+def build_digest():
     c = counter()
     dirs = history_dirs()
     lines = ["# DIGEST (generated by ai/ai.py; read this first)", "",
@@ -629,7 +858,7 @@ def digest_text():
     cmds = [x.strip() for x in tc.read_text(encoding="utf-8").splitlines()
             if x.strip() and not x.startswith("#")] if tc.exists() else []
     lines.append("Checks after every wave (ai/test.cmd): " + ("; ".join(cmds) if cmds else "none"))
-    sk = load_state().get("skipped")
+    sk = norm_skipped(load_state().get("skipped"))
     if sk:
         lines.append(skipped_note(sk))
     for h in diagnose():
@@ -772,10 +1001,13 @@ def pack_start():
     print("Answer its questions. Save each patch as ai/patches/start-<n>.patch, then run next.")
 
 
-def pack_summarize(missing):
-    print(f"{len(missing)} file(s) have no summary:")
+def pack_summarize(missing, outdated=()):
+    if outdated:
+        print(f"{len(missing)} file(s) have no summary, {len(outdated)} have a summary older than the file:")
+    else:
+        print(f"{len(missing)} file(s) have no summary:")
     meta = f"Output patch file: summarize.patch\nSummaries file to create: {summarize_name()}\n"
-    make_zip("summarize", "summarize", missing, meta)
+    make_zip("summarize", "summarize", list(missing) + list(outdated), meta)
     print("Upload the zip, message: Follow PROMPT.md. Save the patch as ai/patches/summarize.patch, then run next.")
 
 
@@ -849,6 +1081,21 @@ def pack_merge(tasks):
     print("Upload the zip to a new chat, message: Follow PROMPT.md. Save the patch as ai/patches/merged.patch, then run next.")
 
 
+def change_time(path):
+    """When a file last changed: its last commit time if it is committed and unmodified,
+    otherwise its mtime. Commit times survive clone, pull and checkout; mtimes do not."""
+    dirty = subprocess.run(["git", "status", "--porcelain", "--", path], cwd=ROOT,
+                           capture_output=True, text=True).stdout.strip()
+    if not dirty:
+        r = subprocess.run(["git", "log", "-1", "--format=%ct", "--", path], cwd=ROOT,
+                           capture_output=True, text=True)
+        v = r.stdout.strip()
+        if r.returncode == 0 and v.isdigit():
+            return int(v)
+    fp = ROOT / path
+    return fp.stat().st_mtime if fp.exists() else 0
+
+
 def validate_plan():
     """Returns (errors, warnings) for ai/TASKS.md."""
     items, _ = read_plan()
@@ -867,7 +1114,7 @@ def validate_plan():
         warns.append(f"{', '.join(old_ids)}: ids are not above counter.txt (T{c}); the plan may be stale")
     first = [i for i in items if i["wave"] == waves[0]]
     started = any((PATCHES / f"{i['id']}.patch").exists() for i in first)
-    plan_time = TASKS.stat().st_mtime
+    plan_time = change_time(rel(TASKS))
     for k, w in enumerate(waves):
         cur = [i for i in items if i["wave"] == w]
         if len(cur) > MAX_PER_WAVE:
@@ -884,7 +1131,7 @@ def validate_plan():
             if k == 0 and not started:
                 for f in set(i["files"] + i["read"]):
                     fp = ROOT / f
-                    if fp.is_file() and fp.stat().st_mtime > plan_time + 2:
+                    if fp.is_file() and change_time(f) > plan_time:
                         warns.append(f"{i['id']}: {f} changed after the plan was written; "
                                      "if the task no longer fits, run replan")
             dm = re.search(r"(?ms)^Do:\s*(.*?)(?=^\w+:|\Z)", i["text"])
@@ -926,7 +1173,7 @@ def validate_plan():
     return errors, warns
 
 
-def cmd_next():
+def cmd_next(resummarize=False):
     PATCHES.mkdir(parents=True, exist_ok=True)
     waves_done = len([d for d in HIST.iterdir() if d.is_dir()]) if HIST.is_dir() else 0
     if waves_done and waves_done % 5 == 0 and not TASKS.exists():
@@ -954,8 +1201,14 @@ def cmd_next():
     if not PROJECT.exists():
         return pack_start()
     missing = cmd_index()
+    outdated = [p for p in outdated_summaries() if p not in missing]
     sp = PATCHES / "summarize.patch"
-    if missing:
+    if outdated and not resummarize:
+        print(f"note: {len(outdated)} summary line(s) are older than their files (edited outside waves): "
+              + ", ".join(outdated[:3]) + (" ..." if len(outdated) > 3 else "")
+              + ". INDEX.md marks them; python ai/ai.py next --resummarize packs them for a summarizer chat.")
+    todo = outdated if resummarize else []
+    if missing or todo or (sp.exists() and not already_applied(sp)):
         if sp.exists():
             problems = validate_patch_file(sp, allowed_for_patch(sp, {}), "summarize.patch")
             if problems:
@@ -965,7 +1218,7 @@ def cmd_next():
                 print("Send these lines to the summarizer chat and ask for a corrected patch, then run next.")
                 return
             return show_apply([sp])
-        return pack_summarize(missing)
+        return pack_summarize(missing, todo)
     if sp.exists():
         sp.unlink()
     if not TASKS.exists():
@@ -1059,16 +1312,16 @@ def cmd_status():
         bl = BACKLOG.read_text(encoding="utf-8") if BACKLOG.exists() else ""
         n = len([ln for ln in bl.splitlines() if ln.strip()])
         print("No active plan" + (f"; BACKLOG.md holds {n} line(s)." if n else "."))
-    old_index = (CTX / "INDEX.md").read_text(encoding="utf-8") if (CTX / "INDEX.md").exists() else None
-    missing = cmd_index()
-    if old_index is not None and old_index != (CTX / "INDEX.md").read_text(encoding="utf-8"):
-        print("INDEX.md was out of date and has been regenerated.")
+    new_index, missing = build_index()
+    ip = CTX / "INDEX.md"
+    if not ip.exists() or ip.read_text(encoding="utf-8") != new_index:
+        print("INDEX.md is out of date: python ai/ai.py index (or next) rebuilds it.")
     if missing:
         print(f"{len(missing)} file(s) without a summary; python ai/ai.py next will pack them for a summarizer chat.")
     for p in lint_summaries():
         print(f"  summary of {p} reads like a change note")
     if st.get("skipped"):
-        print(skipped_note(st["skipped"]))
+        print(skipped_note(norm_skipped(st["skipped"])))
     health = diagnose()
     for h in health:
         print("health:", h)
@@ -1217,7 +1470,7 @@ def run_checks(tasks):
             if t is None:
                 stop_tests = True  # remaining test.cmd lines are not run
     if SKIPPED:
-        print(skipped_note([c for _, c in SKIPPED]))
+        print(skipped_note(SKIPPED))
     return failures
 
 
@@ -1265,6 +1518,7 @@ def cmd_integrate(dry=False):
         print("Then it would run: " + ("; ".join(cmds) if cmds else "(no checks)"))
         return
 
+    pre = snapshot(patch_paths(patch) or [])
     applied = subprocess.run(
         ["git", "apply", "--recount", str(patch)],
         cwd=ROOT, capture_output=True, text=True
@@ -1273,11 +1527,11 @@ def cmd_integrate(dry=False):
         sys.exit("git apply failed; Git did not complete the patch application.\n" +
                  (applied.stderr or applied.stdout).strip())
 
-    record_applied(sorted(tasks), wave_patch_names(tasks))
+    record_applied(sorted(tasks), wave_patch_names(tasks), pre)
     print(f"Applied {rel(patch)}. Running wave checks...")
     failures = run_checks(tasks)
     if not failures:
-        record_checks_passed()
+        record_checks_passed(tasks)
         print("All checks passed." + (" (some were skipped, see above)" if SKIPPED else ""))
         print("Finish and archive with: python ai/ai.py done")
         return
@@ -1331,7 +1585,8 @@ def done_dry_run(tasks, commit):
         sys.exit("Dry run: not ready, these patches are not applied: " + ", ".join(bad))
     st = load_state()
     hashes = patch_hashes()
-    checks_ok = bool(hashes) and st.get("tasks") == sorted(tasks) and (st.get("checks") or {}) == hashes
+    checks_ok = (bool(hashes) and st.get("tasks") == sorted(tasks) and (st.get("checks") or {}) == hashes
+                 and st.get("sig") == checks_signature(tasks))
     print(f"Dry run: wave {wave} ({', '.join(i['id'] for i in cur)}) is applied. Nothing was changed.")
     print("Checks: " + ("already passed for these patch hashes, would be skipped" if checks_ok else "would run again"))
     print(f"Would archive to ai/history/T{ids[0]}-T{ids[-1]}, update LOG.md, INDEX.md, counter.txt, TASKS.md")
@@ -1342,7 +1597,7 @@ def done_dry_run(tasks, commit):
         print("Would not commit (--no-commit).")
 
 
-def cmd_done(skip_tests=False, commit=False, dry=False):
+def cmd_done(skip_tests=False, commit=False, dry=False, allow_skipped=False):
     if not TASKS.exists():
         sys.exit("nothing to finish (no ai/TASKS.md)")
     tasks = parse_tasks()
@@ -1352,13 +1607,12 @@ def cmd_done(skip_tests=False, commit=False, dry=False):
         sys.exit(1)
     hashes = patch_hashes()
     st = load_state()
-    checks_ok = bool(hashes) and st.get("tasks") == sorted(tasks) and (st.get("checks") or {}) == hashes
+    checks_ok = (bool(hashes) and st.get("tasks") == sorted(tasks) and (st.get("checks") or {}) == hashes
+                 and st.get("sig") == checks_signature(tasks))
     unverified = []
     if checks_ok:
-        print("Checks already passed for exactly these patch hashes (recorded by integrate); skipping them.")
-        unverified = list(st.get("skipped") or [])
-        if unverified:
-            print(skipped_note(unverified))
+        print("Checks already passed for exactly these patches and checks (recorded by integrate); skipping them.")
+        unverified = norm_skipped(st.get("skipped"))
     else:
         if skip_tests:
             print("No integrate pass recorded for the current patch hashes; running the checks anyway.")
@@ -1368,7 +1622,19 @@ def cmd_done(skip_tests=False, commit=False, dry=False):
             pack_fix(failures)
             print("(done skips the checks only after a passing integrate of exactly these patches)")
             sys.exit(1)
-        unverified = [c for _, c in SKIPPED]
+        unverified = list(SKIPPED)
+
+    if unverified:
+        print(skipped_note(unverified))
+        if any(l != "tests" for l, _ in unverified):
+            print("A Check: line of a task was skipped. Check lines are written by the AI: a script that "
+                  f"always exits {SKIP_RC} would pass unnoticed.")
+        if not allow_skipped:
+            if not sys.stdin.isatty():
+                sys.exit("Refusing to archive with unverified checks without a terminal "
+                         "(run done interactively, or pass --allow-skipped).")
+            if input("Archive the wave anyway? [y/N] ").strip().lower() not in {"y", "yes"}:
+                sys.exit("Not archived. Run the skipped checks somewhere they can run, then run done again.")
 
     patch_files = [PATCHES / n for n in wave_patch_names(tasks)]
     fp = PATCHES / "fix.patch"
@@ -1435,7 +1701,8 @@ def cmd_done(skip_tests=False, commit=False, dry=False):
                         | {rp for rp in cand if (ROOT / rp).exists() or rp in tracked})
         r = subprocess.run(["git", "add", "--", *staged], cwd=ROOT, capture_output=True, text=True)
         if r.returncode == 0:
-            r = subprocess.run(["git", "commit", "-m", msg], cwd=ROOT, capture_output=True, text=True)
+            cmd = ["git", "commit", "-m", msg] + (["-m", skipped_note(unverified)] if unverified else [])
+            r = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True)
         if r.returncode != 0:
             commit_failed = True
             print("git commit FAILED (wave archived; commit manually): " + (r.stderr or r.stdout).strip())
@@ -1500,6 +1767,11 @@ def cmd_compact():
     if PATCHES.is_dir() and list(PATCHES.glob("*.patch")):
         sys.exit("there are patches in ai/patches; finish them first")
     msgs = []
+    od = outdated_summaries()
+    if od:
+        print(f"warning: {len(od)} summary line(s) are older than their files ({', '.join(od[:3])}"
+              + (" ..." if len(od) > 3 else "") + "). Compacting gives every summary a new date, so they will "
+              "no longer be flagged; run python ai/ai.py next --resummarize first if you want them refreshed.")
     if LOG.exists():
         lines = LOG.read_text(encoding="utf-8").splitlines()
         tl = log_task_lines(lines)
@@ -1544,8 +1816,15 @@ def cmd_replan():
         sys.exit("patches of the current wave exist: finish it with done first (or delete them by hand)")
     lines = []
     for i in items:
-        d = re.search(r"(?ms)^Do:\s*(.*)", i["text"])
-        lines.append(f"{i['title']} (was planned as {i['id']}): " + (d.group(1).strip().replace("\n", " ")[:200] if d else ""))
+        d = re.search(r"(?ms)^Do:\s*(.*?)(?=^(?:Files|Read|Check):|\Z)", i["text"])
+        line = f"{i['title']} (was planned as {i['id']}): " + (" ".join(d.group(1).split())[:800] if d else "")
+        if i["files"]:
+            line += " | Files: " + ", ".join(i["files"])
+        if i["read"]:
+            line += " | Read: " + ", ".join(i["read"])
+        if i["check"]:
+            line += " | Check: " + i["check"]
+        lines.append(line)
     body = re.sub(r"^## Backlog[ \t]*\n", "", backlog).strip()
     old = BACKLOG.read_text(encoding="utf-8").strip() if BACKLOG.exists() else ""
     BACKLOG.write_text("\n".join(lines + [body or old]).strip() + "\n", encoding="utf-8")
@@ -1564,13 +1843,16 @@ def cmd_audit():
     cmd_index()
     chunks = chunk_project_files()
     print(f"Audit, {len(chunks)} archive(s) (the auditor changes no code and sends no patch):")
-    drift = docs_drift()
-    stale = stale_summaries()
+    cand = _candidate_files()
+    drift = docs_drift(cand)
+    syms = docs_symbol_drift(cand)
+    stale = stale_summaries(cand)
     note = ("Machine-found hints, each still to be verified by reading:\n"
             + "".join(f"- {d} names `{t}`, which does not exist\n" for d, t in drift)
+            + "".join(f"- {d} names `{t}`, which occurs in no source file\n" for d, t in syms)
             + "".join(f"- summary line for {p}, which does not exist\n" for p in stale)) \
-        if (drift or stale) else "No missing paths found in docs or summaries.\n"
-    print(f"Doc drift hints: {len(drift)}; stale summary lines: {len(stale)}")
+        if (drift or syms or stale) else "No missing paths, names or summaries found.\n"
+    print(f"Doc drift hints: {len(drift)} path(s), {len(syms)} name(s); stale summary lines: {len(stale)}")
     for i, ch in enumerate(chunks, 1):
         meta = f"Part {i} of {len(chunks)}\nOutput: findings report only (see PROMPT.md); NO patch.\n"
         make_zip(f"audit-{i}", "audit", ch, meta, {"DRIFT.txt": note})
@@ -1583,13 +1865,13 @@ if __name__ == "__main__":
     if not a:
         sys.exit(__doc__)
     if a[0] == "next":
-        cmd_next()
+        cmd_next("--resummarize" in a)
     elif a[0] == "status":
         cmd_status()
     elif a[0] == "integrate":
         cmd_integrate("--dry-run" in a)
     elif a[0] == "done":
-        cmd_done("--skip-tests" in a, "--no-commit" not in a, "--dry-run" in a)
+        cmd_done("--skip-tests" in a, "--no-commit" not in a, "--dry-run" in a, "--allow-skipped" in a)
     elif a[0] == "rollback":
         cmd_rollback("--dry-run" in a)
     elif a[0] == "clean":
