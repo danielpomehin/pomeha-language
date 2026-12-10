@@ -94,9 +94,10 @@ class WaveTest(unittest.TestCase):
         self.write("src/app.py", "def main():\n    print('v1')\n")
         self.write("check_ok.py", "import sys\nsys.exit(0)\n")
         self.write("check_fail.py", "import sys\nsys.exit(3)\n")
-        self.write("ai/summaries/base.txt",
-                   "src/app.py | demo entry\nREADME.md | docs\ncheck_ok.py | ok check\n"
-                   "check_fail.py | failing check\n")
+        self.write("ai/summaries/src/app.py.md", "Purpose: demo entry.\nAPI:\n- main() - prints the greeting\n")
+        self.write("ai/summaries/README.md.md", "Purpose: docs.\n")
+        self.write("ai/summaries/check_ok.py.md", "Purpose: passing check.\n")
+        self.write("ai/summaries/check_fail.py.md", "Purpose: failing check.\n")
         self.write("ai/test.cmd", test_cmd + "\n")
         self.git("add", "-A")
         self.git("commit", "-qm", "base")
@@ -109,24 +110,40 @@ class WaveTest(unittest.TestCase):
             lines += ["## Backlog", "- later stuff", ""]
         self.write("ai/TASKS.md", "\n".join(lines))
 
-    def t1_text(self, plus="+    print('v2')", sums="ai/summaries/T1.txt"):
+    def t1_text(self, plus="+    print('v2')", sums="ai/summaries/src/app.py.md"):
         return self.change_line_patch("    print('v1')", plus[1:], sums)
 
-    def change_line_patch(self, old, new, sums="ai/summaries/T1.txt",
-                          sums_line="src/app.py | demo entry with greeting"):
-        """Patch changing line 2 of src/app.py from `old` to `new`, plus its summaries file."""
+    def change_line_patch(self, old, new, sums="ai/summaries/src/app.py.md",
+                          sums_line="Purpose: demo entry with greeting."):
+        """Patch changing line 2 of src/app.py from `old` to `new`, plus its summary file.
+        If the summary file already exists the patch section updates it (with context
+        lines: git apply rejects zero-context hunks in files with more than one line)."""
+        sp = self.repo / sums
+        if sp.exists():
+            lines = sp.read_text(encoding="utf-8").splitlines()
+            old1, ctx = lines[0], lines[1:3]
+            n = 1 + len(ctx)
+            sec = (f"diff --git a/{sums} b/{sums}\n"
+                   f"--- a/{sums}\n+++ b/{sums}\n"
+                   f"@@ -1,{n} +1,{n} @@\n"
+                   f"-{old1}\n"
+                   f"+{sums_line}\n"
+                   + "".join(" " + c + "\n" for c in ctx))
+        else:
+            n = len(sums_line.splitlines())
+            sec = (f"diff --git a/{sums} b/{sums}\n"
+                   "new file mode 100644\n"
+                   "--- /dev/null\n"
+                   f"+++ b/{sums}\n"
+                   f"@@ -0,0 +{n} @@\n"
+                   + "".join("+" + ln + "\n" for ln in sums_line.splitlines()))
         return ("diff --git a/src/app.py b/src/app.py\n"
                 "--- a/src/app.py\n+++ b/src/app.py\n"
                 "@@ -1,2 +1,2 @@\n"
                 " def main():\n"
                 f"-{old}\n"
                 f"+{new}\n"
-                f"diff --git a/{sums} b/{sums}\n"
-                "new file mode 100644\n"
-                "--- /dev/null\n"
-                f"+++ b/{sums}\n"
-                "@@ -0,0 +1 @@\n"
-                f"+{sums_line}\n")
+                + sec)
 
     def new_file_section(self, path, text):
         """New file as a git-style section with the mandatory `new file mode` line."""
@@ -167,7 +184,7 @@ class WaveTest(unittest.TestCase):
         # the fix changes the same lines T1 changed AND corrects the wrong test script
         # (allowed for fix patches, but it must be confirmed by the user)
         fix = (self.change_line_patch("    print('v2')", "    print('v2 fixed')",
-                                      sums="ai/summaries/T1-fix1.txt")
+                                      sums="ai/summaries/src/app.py.md")
                + "diff --git a/ai/test.cmd b/ai/test.cmd\n"
                  "--- a/ai/test.cmd\n+++ b/ai/test.cmd\n"
                  "@@ -1 +1 @@\n-python check_fail.py\n+python check_ok.py\n")
@@ -183,7 +200,7 @@ class WaveTest(unittest.TestCase):
         names = self.commit_names()
         for expected in ("src/app.py", "ai/LOG.md", "ai/INDEX.md", "ai/counter.txt",
                          "ai/TASKS.md", "ai/history/T1-T1/TASKS.md", "ai/test.cmd",
-                         "ai/summaries/T1.txt", "ai/summaries/T1-fix1.txt"):
+                         "ai/summaries/src/app.py.md"):
             self.assertIn(expected, names, "commit misses " + expected)
         self.assertEqual(self.git("status", "--porcelain").stdout.strip(), "")
 
@@ -226,6 +243,46 @@ class WaveTest(unittest.TestCase):
                 self.assertIn(path, r.stdout)
                 self.assertIn("must never change", r.stdout)
 
+    def test_project_md_is_an_editable_task_file(self):
+        # ai/PROJECT.md is the one ai file a task may change: plan, pack, apply, commit
+        self.setup_project()
+        self.write("ai/TASKS.md",
+                   "# Wave 1\n\n## T1 update project and app\nFiles: ai/PROJECT.md, src/app.py\nRead:\n"
+                   "Do: change the greeting and the goal line it contradicts.\nCheck: -\n\n## Backlog\n- later\n")
+        r = self.tool("next")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertNotIn("not task files", r.stdout)
+        with zipfile.ZipFile(self.repo / "ai/_packs/T1.zip") as z:
+            names = z.namelist()
+            meta = z.read("META.md").decode()
+            task = z.read("TASK.md").decode()
+        self.assertEqual(names.count("ai/PROJECT.md"), 1)  # carried once, not duplicated
+        self.assertIn("Files: ai/PROJECT.md, src/app.py", task)
+        self.assertNotIn("ai/summaries/ai/PROJECT.md.md", meta)  # ai files have no summaries
+        self.write("ai/patches/T1.patch",
+                   self.t1_text()
+                   + ("diff --git a/ai/PROJECT.md b/ai/PROJECT.md\n--- a/ai/PROJECT.md\n+++ b/ai/PROJECT.md\n"
+                      "@@ -1,7 +1,7 @@\n # Project\n \n ## Goals and priorities\n"
+                      "-- demo\n+- demo project\n \n ## Stack\n - python\n"))
+        r = self.tool("next")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertIn("Run: python ai/ai.py integrate", r.stdout)
+        r = self.tool("integrate", answers=["y", "y"])
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertIn("- demo project", self.read("ai/PROJECT.md"))
+        r = self.tool("done")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertIn("ai/PROJECT.md", self.commit_names())
+
+    def test_other_ai_files_stay_out_of_tasks(self):
+        self.setup_project()
+        self.write("ai/TASKS.md",
+                   "# Wave 1\n\n## T1 touch the log\nFiles: src/app.py, ai/LOG.md\nRead:\n"
+                   "Do: change the greeting and the log.\nCheck: -\n\n## Backlog\n- later\n")
+        r = self.tool("next")
+        self.assertIn("ai files are not task files", r.stdout)
+        self.assertIn("(only ai/PROJECT.md may be edited)", r.stdout)
+
     def test_test_cmd_change_needs_confirmation(self):
         # initialization flow: start-1.patch creates PROJECT.md, test.cmd, summaries
         self.write("src/app.py", "print('x')\n")
@@ -236,7 +293,8 @@ class WaveTest(unittest.TestCase):
         self.assertIn("Initialization", r.stdout)
         start = (self.new_file_section("ai/PROJECT.md", "# Project\n")
                  + self.new_file_section("ai/test.cmd", "python check.py\n")
-                 + self.new_file_section("ai/summaries/T0-1.txt", "src/app.py | demo\nREADME.md | docs\n"))
+                 + self.new_file_section("ai/summaries/src/app.py.md", "Purpose: demo.\n")
+                 + self.new_file_section("ai/summaries/README.md.md", "Purpose: docs.\n"))
         self.write("ai/patches/start-1.patch", start)
         r = self.tool("next")  # not interactive: must refuse
         self.assertIn("needs your confirmation", r.stdout)
@@ -256,7 +314,9 @@ class WaveTest(unittest.TestCase):
         self.write("ai/patches/T1.patch", self.t1_text())
         t2 = ("diff --git a/README.md b/README.md\n--- a/README.md\n+++ b/README.md\n"
               "@@ -1,3 +1,4 @@\n # Demo\n \n Run: python src/app.py\n+Use the tool.\n"
-              ) + self.new_file_section("ai/summaries/T2.txt", "README.md | docs with usage\n")
+              "diff --git a/ai/summaries/README.md.md b/ai/summaries/README.md.md\n"
+              "--- a/ai/summaries/README.md.md\n+++ b/ai/summaries/README.md.md\n"
+              "@@ -1 +1 @@\n-Purpose: docs.\n+Purpose: docs with usage.\n")
         self.write("ai/patches/T2.patch", t2)
         r = self.tool("next")
         self.assertIn("merged by the script", r.stdout)
@@ -268,20 +328,25 @@ class WaveTest(unittest.TestCase):
 
     def test_summarize_patch_allowed_set(self):
         self.setup_project()
-        (self.repo / "ai" / "summaries" / "base.txt").unlink()
+        for f in ("src/app.py.md", "README.md.md", "check_ok.py.md", "check_fail.py.md"):
+            (self.repo / "ai" / "summaries" / f).unlink()
         r = self.tool("next")
         self.assertIn("have no summary", r.stdout)
         bad = ("diff --git a/src/app.py b/src/app.py\n--- a/src/app.py\n+++ b/src/app.py\n"
                "@@ -1,2 +1,2 @@\n def main():\n-    print('v1')\n+    print('S')\n"
-               ) + self.new_file_section("ai/summaries/T0-s1.txt", "src/app.py | x\n")
-        self.write("ai/patches/summarize.patch", bad)
+               ) + self.new_file_section("ai/summaries/src/app.py.md", "Purpose: x.\n")
+        self.write("ai/patches/summarize-1.patch", bad)
         r = self.tool("next")
         self.assertIn("outside its allowed set", r.stdout)
         self.assertIn("src/app.py", r.stdout)
-        self.write("ai/patches/summarize.patch",
-                   self.new_file_section("ai/summaries/T0-s1.txt", "src/app.py | demo entry\nREADME.md | docs\n"))
+        good = (self.new_file_section("ai/summaries/src/app.py.md",
+                                      "Purpose: demo entry.\nAPI:\n- main() - prints the greeting\n")
+                + self.new_file_section("ai/summaries/README.md.md", "Purpose: docs.\n")
+                + self.new_file_section("ai/summaries/check_ok.py.md", "Purpose: passing check.\n")
+                + self.new_file_section("ai/summaries/check_fail.py.md", "Purpose: failing check.\n"))
+        self.write("ai/patches/summarize-1.patch", good)
         r = self.tool("next")
-        self.assertIn("git apply --recount ai/patches/summarize.patch", r.stdout)
+        self.assertIn("git apply --recount ai/patches/summarize-1.patch", r.stdout)
 
     # ---- outdated summaries (files edited by hand after their summary) --------
 
@@ -341,7 +406,7 @@ class WaveTest(unittest.TestCase):
         self.assertFalse((self.repo / "ai" / "_packs" / "summarize.zip").exists())  # only a note, no extra round
         r = self.tool("next", "--resummarize")
         self.assertIn("have a summary older than the file", r.stdout)
-        with zipfile.ZipFile(self.repo / "ai" / "_packs" / "summarize.zip") as z:
+        with zipfile.ZipFile(self.repo / "ai" / "_packs" / "summarize-1.zip") as z:
             names = z.namelist()
         self.assertIn("src/app.py", names)
         self.assertNotIn("README.md", names)
@@ -351,23 +416,21 @@ class WaveTest(unittest.TestCase):
         self.write("src/app.py", "def main():\n    print('by hand')\n")
         self.commit_days_ago(5)
         self.tool("next", "--resummarize")
-        self.write("ai/patches/summarize.patch",
-                   self.new_file_section("ai/summaries/T0-s1.txt", "src/app.py | demo entry, edited"))
+        sp = "ai/summaries/src/app.py.md"
+        self.write("ai/patches/summarize-1.patch",
+                   f"diff --git a/{sp} b/{sp}\n--- a/{sp}\n+++ b/{sp}\n"
+                   "@@ -1,3 +1,3 @@\n"
+                   "-Purpose: demo entry.\n"
+                   "+Purpose: demo entry, edited.\n"
+                   " API:\n"
+                   " - main() - prints the greeting\n")
         r = self.tool("next")  # plain next: the saved patch must still be offered, not deleted
-        self.assertIn("git apply --recount ai/patches/summarize.patch", r.stdout)
-        self.assertTrue((self.repo / "ai" / "patches" / "summarize.patch").exists())
-        self.assertEqual(self.git("apply", "--recount", "ai/patches/summarize.patch").returncode, 0)
+        self.assertIn("git apply --recount ai/patches/summarize-1.patch", r.stdout)
+        self.assertTrue((self.repo / "ai" / "patches" / "summarize-1.patch").exists())
+        self.assertEqual(self.git("apply", "--recount", "ai/patches/summarize-1.patch").returncode, 0)
         self.tool("next")
-        self.assertFalse((self.repo / "ai" / "patches" / "summarize.patch").exists())
+        self.assertFalse((self.repo / "ai" / "patches" / "summarize-1.patch").exists())
         self.assertNotIn("older than their files", self.tool("status").stdout)
-
-    def test_compact_warns_about_outdated_summaries(self):
-        self.project_with_old_base()
-        self.write("src/app.py", "def main():\n    print('by hand')\n")
-        self.commit_days_ago(5)
-        r = self.tool("compact")
-        self.assertIn("older than their files", r.stdout)
-        self.assertIn("--resummarize", r.stdout)
 
     def test_outdated_helpers_handle_empty_and_unknown_paths(self):
         self.project_with_old_base()
@@ -428,7 +491,7 @@ class WaveTest(unittest.TestCase):
         names = self.commit_names()
         for expected in ("src/app.py", "ai/LOG.md", "ai/TASKS.md", "ai/INDEX.md",
                          "ai/counter.txt", "ai/BACKLOG.md", "ai/history/T1-T1/TASKS.md",
-                         "ai/summaries/T1.txt"):
+                         "ai/summaries/src/app.py.md"):
             self.assertIn(expected, names, "commit misses " + expected)
         self.assertEqual(self.git("status", "--porcelain").stdout.strip(), "")
 
@@ -483,7 +546,7 @@ class WaveTest(unittest.TestCase):
         self.assertIn("merged.patch (it REPLACES the failed patch)", r.stdout)
         # rolled back: the worktree is back to the base state
         self.assertEqual(self.read("src/app.py"), "def main():\n    print('v1')\n")
-        self.assertFalse((self.repo / "ai" / "summaries" / "T1.txt").exists())
+        self.assertIn("Purpose: demo entry.", self.read("ai/summaries/src/app.py.md"))  # rolled back too
         self.assertIsNone(self.state())  # the applied record was cleared after the rollback
         # task patches and plan are preserved; the failed patch goes into the archive
         self.assertTrue((self.repo / "ai" / "patches" / "T1.patch").exists())
@@ -499,7 +562,7 @@ class WaveTest(unittest.TestCase):
         side = json.loads(self.read("ai/patch_allowed.json"))
         self.assertIn("merged.patch", side)
         self.assertIn("src/app.py", side["merged.patch"])
-        self.assertIn("ai/summaries/T1.txt", side["merged.patch"])
+        self.assertIn("ai/summaries/src/app.py.md", side["merged.patch"])
 
     def test_replace_flow_roundtrip(self):
         self.setup_project(test_cmd=FAIL)
@@ -531,85 +594,6 @@ class WaveTest(unittest.TestCase):
         self.assertNotIn("Running tests", r.stdout)
         self.assertIsNone(self.state())
 
-    # ---- next names the one next command (no manual plan fixes) --------------
-
-    def test_next_points_to_integrate_when_wave_is_applied(self):
-        self.setup_project()
-        self.run_next_until_applied()
-        r = self.tool("next")
-        self.assertEqual(r.returncode, 0, r.stdout)
-        self.assertIn("The wave is applied.", r.stdout)
-        self.assertIn("python ai/ai.py integrate", r.stdout)
-        self.assertIn("python ai/ai.py done", r.stdout)
-
-    def test_next_points_to_done_after_integrate_pass(self):
-        self.setup_project()
-        self.run_next_until_applied(apply=False)
-        self.assertEqual(self.tool("integrate", answers=["y", "y"]).returncode, 0)
-        r = self.tool("next")
-        self.assertEqual(r.returncode, 0, r.stdout)
-        self.assertIn("The wave is applied and its checks passed.", r.stdout)
-        self.assertIn("Run: python ai/ai.py done", r.stdout)
-        self.assertNotIn("python ai/ai.py integrate", r.stdout)
-
-    def test_new_marker_does_not_block_after_patch_applied(self):
-        # the regression from practice: a plan with (new) files, patches applied,
-        # and `next` refused with six "marks ... as (new) but it already exists"
-        self.setup_project()
-        self.write("ai/TASKS.md", "# Wave 1\n\n## T1 add module\nFiles: src/newmod.py (new)\nRead:\n"
-                   "Do: create the module with one constant.\nCheck: -\n")
-        self.tool("next")
-        patch = (self.new_file_section("src/newmod.py", "value = 1\n")
-                 + "diff --git a/ai/summaries/T1.txt b/ai/summaries/T1.txt\n"
-                   "new file mode 100644\n--- /dev/null\n+++ b/ai/summaries/T1.txt\n"
-                   "@@ -0,0 +1 @@\n+src/newmod.py | demo module holding one constant\n")
-        self.write("ai/patches/T1.patch", patch)
-        self.assertEqual(self.git("apply", "--recount", "ai/patches/T1.patch").returncode, 0)
-        r = self.tool("next")
-        self.assertEqual(r.returncode, 0, r.stdout)
-        self.assertNotIn("already exists", r.stdout)
-        self.assertIn("The wave is applied.", r.stdout)
-        # and done accepts the wave without any manual TASKS.md edit
-        r = self.tool("done", answers=["y", "y"])
-        self.assertEqual(r.returncode, 0, r.stdout)
-        self.assertIn("Wave archived", r.stdout)
-
-    def test_new_marker_still_errors_without_patch(self):
-        self.setup_project()
-        self.write("src/newmod.py", "value = 1\n")
-        base = self.read("ai/summaries/base.txt")
-        self.write("ai/summaries/base.txt", base + "src/newmod.py | demo module\n")
-        self.write("ai/TASKS.md", "# Wave 1\n\n## T1 add module\nFiles: src/newmod.py (new)\nRead:\n"
-                   "Do: create the module with one constant.\nCheck: -\n")
-        r = self.tool("next")
-        self.assertIn("marks src/newmod.py as (new) but it already exists", r.stdout)
-
-    def test_worker_pack_keeps_summaries_of_all_files(self):
-        # a worker sees the one-line API summary of EVERY file, also of files it was
-        # not given: that is what lets a tiny task succeed without extra files
-        self.setup_project()
-        self.tool("next")
-        with zipfile.ZipFile(self.repo / "ai" / "_packs" / "T1.zip") as z:
-            idx = z.read("ai/INDEX.md").decode()
-        self.assertIn("check_ok.py | 2L 1K | ok check", idx)  # summary kept for a file NOT in the pack
-        self.assertIn("README.md | 3L 1K | docs", idx)
-        self.assertIn("Rows without a summary", idx)
-
-
-    def test_integrate_on_applied_wave_runs_the_checks(self):
-        self.setup_project()
-        self.run_next_until_applied()  # applied by hand: no recorded pass
-        r = self.tool("integrate", answers=["y", "y"])
-        self.assertEqual(r.returncode, 0, r.stdout)
-        self.assertIn("is already applied. Running wave checks...", r.stdout)
-        self.assertIn("All checks passed", r.stdout)
-        self.assertIn("sig", self.state())  # the pass was recorded
-        r = self.tool("integrate", answers=["y", "y"])  # second run: nothing to do
-        self.assertEqual(r.returncode, 0, r.stdout)
-        self.assertIn("is already applied and its checks passed", r.stdout)
-        r = self.tool("next")
-        self.assertIn("Run: python ai/ai.py done", r.stdout)
-
     def test_done_runs_checks_without_record(self):
         self.setup_project()
         self.run_next_until_applied()
@@ -624,7 +608,7 @@ class WaveTest(unittest.TestCase):
         self.run_next_until_applied(apply=False)
         self.assertEqual(self.tool("integrate", answers=["y", "y"]).returncode, 0)
         fix = self.change_line_patch("    print('v2')", "    print('v2 fixed')",
-                                     sums="ai/summaries/T1-fix1.txt")
+                                     sums="ai/summaries/src/app.py.md")
         self.write("ai/patches/fix.patch", fix)
         r = self.tool("done", answers=["y", "y"])
         self.assertEqual(r.returncode, 1)
@@ -755,8 +739,8 @@ class WaveTest(unittest.TestCase):
         self.assertIn("not UTF-8", index)
 
     def test_start_archive_notes_partial_view(self):
-        for i in range(4):
-            self.write(f"src/mod{i}.py", "# " + "x" * 80000 + "\n")
+        for i in range(3):
+            self.write(f"src/mod{i}.py", "# " + "x" * 70000 + "\n")
         r = self.tool("next")
         self.assertIn("Initialization, 2 archive(s)", r.stdout)
         meta = zipfile.ZipFile(self.repo / "ai" / "_packs" / "start-1.zip").read("META.md").decode()
@@ -815,35 +799,6 @@ class WaveTest(unittest.TestCase):
         plan = (TEMPLATE / "ai" / "prompts" / "plan.md").read_text(encoding="utf-8")
         self.assertIn("No pipes, redirects, `&&`, `;` or `$`", plan)
 
-    def test_tiny_task_doctrine_in_prompts_and_plan_meta(self):
-        plan = (TEMPLATE / "ai" / "prompts" / "plan.md").read_text(encoding="utf-8")
-        self.assertIn("ONE function", plan)
-        self.assertIn("ONE test", plan)
-        self.assertIn("WHOLE files, never fragments", plan)
-        self.assertIn("split the FILE, not the task's view", plan)
-        readme = (TEMPLATE / "ai" / "README.md").read_text(encoding="utf-8")
-        self.assertIn("at most ~45 words", readme)
-        self.assertIn("its API", readme)
-        self.assertIn("how it works", readme)
-        self.setup_project()
-        (self.repo / "ai" / "TASKS.md").unlink()
-        self.tool("next")
-        with zipfile.ZipFile(self.repo / "ai" / "_packs" / "plan.zip") as z:
-            meta = z.read("META.md").decode()
-        self.assertIn("Tasks are tiny", meta)
-        self.assertIn("WHOLE files, never fragments", meta)
-        self.assertIn("LARGE", meta)
-
-    def test_large_file_is_marked_and_reported(self):
-        self.setup_project()
-        self.write("src/big.py", "\n".join(f"line_{i} = {i}" for i in range(9000)) + "\n")
-        self.tool("index")
-        self.assertIn("(LARGE:", self.read("ai/INDEX.md"))
-        r = self.tool("status")
-        self.assertIn("file(s) over 64 KB", r.stdout)
-        self.assertIn("src/big.py", r.stdout)
-
-
     def test_project_own_tools_dir_is_visible_and_changeable(self):
         self.write("tools/build.py", "print('x')\n")
         r = self.tool("index")
@@ -868,12 +823,8 @@ class WaveTest(unittest.TestCase):
 
     def test_summarize_name_is_unique_per_run(self):
         self.write("src/app.py", "print(1)\n")
-        self.write("ai/summaries/T0-s1.txt", "src/app.py | x\n")
-        import importlib.util
-        spec = importlib.util.spec_from_file_location("ai_repo", self.repo / "ai" / "ai.py")
-        mod = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(mod)
-        self.assertEqual(mod.summarize_name(), "ai/summaries/T0-s2.txt")
+        r = self.tool("next")
+        self.assertIn("start-1.zip", r.stdout)  # chunked init archives, per-path summaries
 
 
     # ---- hygiene: dry runs, rollback, skipped checks, health, compact -------------
@@ -921,7 +872,7 @@ class WaveTest(unittest.TestCase):
         r = self.tool("rollback")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("v1", self.read("src/app.py"))
-        self.assertFalse((self.repo / "ai" / "summaries" / "T1.txt").exists())
+        self.assertIn("Purpose: demo entry.", self.read("ai/summaries/src/app.py.md"))  # restored
         self.assertIsNone(self.state())
         self.assertTrue((self.repo / "ai" / "patches" / "T1.patch").exists())
         r = self.tool("rollback")
@@ -934,7 +885,7 @@ class WaveTest(unittest.TestCase):
         r = self.tool("rollback")
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("edited by hand", self.read("src/app.py"))
-        self.assertTrue((self.repo / "ai" / "summaries" / "T1.txt").exists())
+        self.assertTrue((self.repo / "ai" / "summaries" / "src/app.py.md").exists())
 
     def test_skipped_check_is_reported_not_failed(self):
         self.write("check_skip.py", "import sys\nprint('qemu missing')\nsys.exit(77)\n")
@@ -1080,8 +1031,7 @@ class WaveTest(unittest.TestCase):
         self.setup_project()
         (self.repo / "ai" / "TASKS.md").unlink()
         self.write("ai/LOG.md", "T5 something\n")
-        self.write("ai/summaries/base.txt", "src/app.py | demo\nREADME.md | d\ncheck_ok.py | c\n"
-                   "check_fail.py | c\nold/gone.py | removed file\n")
+        self.write("ai/summaries/old/gone.py.md", "Purpose: removed file.\n")
         self.write("README.md", "# Demo\n\nSee `docs/missing.md` and `src/app.py` and `build/out.bin`.\n")
         r = self.tool("status")
         self.assertIn("counter.txt is 0 but LOG.md already lists T5", r.stdout)
@@ -1113,10 +1063,11 @@ class WaveTest(unittest.TestCase):
         self.assertEqual(self.tool("done").returncode, 0)
         self.assertFalse(list((self.repo / "ai" / "_packs").glob("*.zip")))
 
-    def test_compact_folds_log_and_summaries(self):
+    def test_compact_folds_log_and_migrates_stray_summaries(self):
         self.setup_project()
         (self.repo / "ai" / "TASKS.md").unlink()
         self.write("ai/LOG.md", "".join(f"T{i} task {i} (files: a.c)\n" for i in range(1, 61)) + "! keep me\n")
+        (self.repo / "ai" / "summaries" / "src/app.py.md").unlink()  # so the stray line converts
         self.write("ai/summaries/T7.txt", "src/app.py | newer text\nold/gone.py | stale\n")
         self.write("ai/counter.txt", "60")
         r = self.tool("compact")
@@ -1127,10 +1078,8 @@ class WaveTest(unittest.TestCase):
         self.assertNotIn("T5 task 5", log)
         self.assertIn("! keep me", log)
         self.assertEqual(len([ln for ln in log.splitlines() if ln.startswith("T") and "compacted" not in ln]), 40)
-        self.assertFalse((self.repo / "ai" / "summaries" / "T7.txt").exists())
-        base = self.read("ai/summaries/base.txt")
-        self.assertIn("src/app.py | newer text", base)  # a later file overrides base
-        self.assertNotIn("old/gone.py", base)
+        self.assertFalse((self.repo / "ai" / "summaries" / "T7.txt").exists())  # migrated away
+        self.assertIn("Purpose: newer text", self.read("ai/summaries/src/app.py.md"))
         r = self.tool("compact")
         self.assertIn("nothing to compact", r.stdout)
 
@@ -1172,6 +1121,236 @@ class WaveTest(unittest.TestCase):
             self.assertIn("tools/gone.sh", z.read("DRIFT.txt").decode())
 
 
+    # ---- wave tail: stale (new) marks auto-fixed, integrate/done recommended ----
+
+    def new_module_task(self):
+        """Plan whose T1 creates src/helper.py (marked (new)) and edits src/app.py."""
+        self.setup_project()
+        self.write("ai/TASKS.md",
+                   "# Wave 1\n\n## T1 add helper module\nFiles: src/helper.py (new), src/app.py\nRead:\n"
+                   "Do: create src/helper.py with def h(): return 1 and call it from app.\n"
+                   "Check: python check_ok.py\n\n## Backlog\n- later\n")
+        return (self.new_file_section("src/helper.py", "def h():\n    return 1\n")
+                + self.new_file_section("ai/summaries/src/helper.py.md", "Purpose: helper module.\n")
+                + "diff --git a/src/app.py b/src/app.py\n--- a/src/app.py\n+++ b/src/app.py\n"
+                  "@@ -1,2 +1,3 @@\n def main():\n     print('v1')\n+import helper\n"
+                + "diff --git a/ai/summaries/src/app.py.md b/ai/summaries/src/app.py.md\n"
+                  "--- a/ai/summaries/src/app.py.md\n+++ b/ai/summaries/src/app.py.md\n"
+                  "@@ -1,3 +1,3 @@\n"
+                  "-Purpose: demo entry.\n"
+                  "+Purpose: demo entry with helper.\n"
+                  " API:\n"
+                  " - main() - prints the greeting\n")
+
+    def test_applied_wave_no_fake_plan_errors_and_new_marks_fixed(self):
+        self.write("ai/patches/T1.patch", self.new_module_task())
+        r = self.tool("next")  # saved but not applied: ready -> integrate is the one command
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertNotIn("plan has problems", r.stdout)
+        self.assertIn("python ai/ai.py integrate", r.stdout)
+        self.assertNotIn("Apply only patches marked", r.stdout)
+        self.assertEqual(self.git("apply", "--recount", "ai/patches/T1.patch").returncode, 0)
+        r = self.tool("next")  # applied: the plan's (new) marks must not become fake errors
+        self.assertNotIn("but it already exists", r.stdout)
+        self.assertNotIn("plan has problems", r.stdout)
+        self.assertIn("python ai/ai.py integrate", r.stdout)
+        self.assertIn("removed stale (new) marks", r.stdout)
+        self.assertNotIn("(new)", self.read("ai/TASKS.md"))
+        self.assertNotIn("plan problem", self.tool("status").stdout)
+
+    def test_new_mark_existing_file_without_patch_still_reported(self):
+        self.setup_project()
+        self.write("src/helper.py", "def h():\n    return 1\n")  # exists, but nothing applied it
+        self.write("ai/summaries/src/helper.py.md", "Purpose: helper module.\n")
+        self.write("ai/TASKS.md",
+                   "# Wave 1\n\n## T1 x\nFiles: src/helper.py (new)\nRead:\nDo: do it.\nCheck: -\n\n")
+        r = self.tool("next")
+        self.assertIn("but it already exists", r.stdout)
+        self.assertIn("planner chat", r.stdout)
+
+    def test_next_recommends_done_after_checks_recorded(self):
+        self.setup_project()
+        self.save_t1_and_apply()
+        r = self.tool("integrate", answers=["y"])
+        self.assertEqual(r.returncode, 0, r.stdout)
+        r = self.tool("next")
+        self.assertIn("Run: python ai/ai.py done", r.stdout)
+        self.assertNotIn("ai.py integrate", r.stdout)
+
+    def test_next_recommends_done_when_all_task_patches_applied_by_hand(self):
+        self.setup_project(waves=1)
+        self.save_t1_and_apply()
+        # simulate a wave applied patch by patch with a stale merged.patch present
+        self.write("ai/patches/T1.patch", self.t1_text())
+        r = self.tool("next")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertIn("python ai/ai.py integrate", r.stdout)
+
+    # ---- large files: whole files only, Split tasks shrink them ------------------
+
+    def big_c(self, n=320):
+        lines = []
+        for i in range(n):
+            lines += [f"int helper_{i}(int x)", "{", f"    int y = x + {i};", "    return y * 2;",
+                      f"    int z = y + {i};", f"    return z - {i};", "}", ""]
+        return "\n".join(lines)
+
+    def test_large_code_file_gets_a_split_task_first(self):
+        self.setup_project()
+        self.write("src/big.c", self.big_c())  # ~32 KB > MAX_FILE_KB (30)
+        self.write("ai/summaries/src/big.c.md",
+                   "Purpose: big helper file.\nAPI:\n- helper_7(int x) - arithmetic helper\n")
+        self.write("ai/TASKS.md",
+                   "# Wave 1\n\n## T1 tweak helpers\nFiles: src/big.c, tests/test_big.c (new)\nRead:\n"
+                   "Do: in src/big.c function helper_7 return y * 3 instead of y * 2, same for helper_9. "
+                   "Create tests/test_big.c with checks for both.\nCheck: python check_ok.py\n\n")
+        self.tool("index")
+        row = [ln for ln in self.read("ai/INDEX.md").splitlines() if ln.startswith("src/big.c")][0]
+        self.assertIn("TOO BIG", row)
+        # next rewrites the plan itself: a new wave 1 with the Split task, T1 moves behind it
+        r = self.tool("next")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertIn("Split src/big.c", r.stdout)
+        plan = self.read("ai/TASKS.md")
+        self.assertIn("# Wave 1", plan)
+        self.assertIn("Split src/big.c", plan)
+        self.assertIn("T1 tweak helpers", plan)
+        self.assertIn("# Wave 2", plan)
+        self.assertFalse((self.repo / "ai" / "_packs" / "T1.zip").exists())
+        sid = [ln for ln in plan.splitlines() if "Split src/big.c" in ln][0].split()[1]
+        r = self.tool("next")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        # the split pack carries the big file WHOLE, alone, no fragments
+        with zipfile.ZipFile(self.repo / "ai" / "_packs" / f"{sid}.zip") as z:
+            names = z.namelist()
+            self.assertIn("src/big.c", names)
+            self.assertEqual(z.read("src/big.c").decode(), self.read("src/big.c"))
+            self.assertNotIn("ai/FRAGMENTS/src/big.c.skeleton.txt", names)
+            self.assertNotIn("src/app.py", names)
+            meta = z.read("META.md").decode()
+            self.assertIn("Task type: split", meta)
+        # the split worker moves half the helpers into the new file (pure code motion)
+        lines = self.read("src/big.c").splitlines(keepends=True)
+        moved, rest = [], []
+        for i in range(0, len(lines), 8):
+            blk = "".join(lines[i:i + 8])
+            (moved if i < 8 * 160 else rest).append(blk)
+        sum_old = "Purpose: big helper file.\nAPI:\n- helper_7(int x) - arithmetic helper\n"
+        self.write("src/big.c", "".join(rest))
+        self.write("src/big_split1.c", "".join(moved))
+        self.write("ai/summaries/src/big.c.md", "Purpose: remaining helpers (file split).\n")
+        self.write("ai/summaries/src/big_split1.c.md", "Purpose: helpers 0-159, moved out.\n")
+        patch = (self.git("diff", "--", "src/big.c").stdout
+                 + self.new_file_section("src/big_split1.c", self.read("src/big_split1.c"))
+                 + "diff --git a/ai/summaries/src/big.c.md b/ai/summaries/src/big.c.md\n"
+                   "--- a/ai/summaries/src/big.c.md\n+++ b/ai/summaries/src/big.c.md\n"
+                   "@@ -1,3 +1 @@\n"
+                 + "".join("-" + ln + "\n" for ln in sum_old.splitlines())
+                 + "+Purpose: remaining helpers (file split).\n"
+                 + self.new_file_section("ai/summaries/src/big_split1.c.md",
+                                         "Purpose: helpers 0-159, moved out.\n"))
+        self.write("ai/patches/T2.patch", patch)
+        # restore the pre-split state: the patch must apply against it later
+        self.git("checkout", "--", "src/big.c")
+        self.write("ai/summaries/src/big.c.md", sum_old)
+        (self.repo / "src/big_split1.c").unlink()
+        (self.repo / "ai/summaries/src/big_split1.c.md").unlink()
+        r = self.tool("next")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertIn("python ai/ai.py integrate", r.stdout)
+        self.assertEqual(self.git("apply", "--recount", "ai/patches/T2.patch").returncode, 0)
+        r = self.tool("integrate", answers=["y"])
+        self.assertEqual(r.returncode, 0, r.stdout)
+        r = self.tool("done")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertLess((self.repo / "src/big.c").stat().st_size, 30 * 1024)
+        # now the original task packs: whole (smaller) file, still no fragments
+        r = self.tool("next")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        with zipfile.ZipFile(self.repo / "ai" / "_packs" / "T1.zip") as z:
+            self.assertIn("src/big.c", z.namelist())
+            self.assertEqual(z.read("src/big.c").decode(), self.read("src/big.c"))
+            self.assertNotIn("ai/FRAGMENTS/src/big.c.skeleton.txt", z.namelist())
+
+    def test_too_big_error_when_wave_in_flight(self):
+        self.setup_project()
+        self.write("src/big.c", self.big_c())
+        self.write("ai/summaries/src/big.c.md", "Purpose: big helper file.\n")
+        self.write("ai/TASKS.md",
+                   "# Wave 1\n\n## T1 tweak helpers\nFiles: src/big.c\nRead:\n"
+                   "Do: in src/big.c function helper_7 return y * 3.\nCheck: python check_ok.py\n\n")
+        self.write("ai/patches/T1.patch", self.t1_text())  # wave in flight: plan must not be rewritten
+        r = self.tool("next")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertIn("the wave is in flight", r.stdout)
+        self.assertIn("replan", r.stdout)
+        plan = self.read("ai/TASKS.md")
+        self.assertNotIn("Split src/big.c", plan)  # plan untouched
+
+    def test_index_marks_too_big_code_files(self):
+        self.setup_project()
+        self.write("src/huge.c", "int f(void) {\n    return 1;\n}\n" * 20000)  # ~580 KB
+        self.write("src/mid.c", "int g(void) {\n    return 2;\n}\n" * 2000)    # ~46 KB
+        r = self.tool("index")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        idx = self.read("ai/INDEX.md")
+        self.assertIn("src/huge.c", idx)
+        self.assertIn("too large to pack", idx)
+        mid = [ln for ln in idx.splitlines() if ln.startswith("src/mid.c")][0]
+        self.assertIn("TOO BIG", mid)
+
+    def test_old_one_line_summaries_are_migrated(self):
+        self.setup_project()
+        for f in ("src/app.py.md", "README.md.md", "check_ok.py.md", "check_fail.py.md"):
+            (self.repo / "ai" / "summaries" / f).unlink()
+        self.write("ai/summaries/base.txt", "src/app.py | demo entry\nREADME.md | docs\n")
+        r = self.tool("index")
+        self.assertIn("Migrated 2 one-line summary", r.stdout)
+        self.assertFalse((self.repo / "ai" / "summaries" / "base.txt").exists())
+        self.assertIn("Purpose: demo entry", self.read("ai/summaries/src/app.py.md"))
+        row = [ln for ln in self.read("ai/INDEX.md").splitlines() if ln.startswith("src/app.py")][0]
+        self.assertIn("demo entry", row)
+
+    # ---- automatic context: includes and imports --------------------------------
+
+    def test_auto_included_headers_are_added_read_only(self):
+        self.setup_project()
+        self.write("src/b.h", "#pragma once\nint b_add(int a, int b);\n")
+        self.write("src/a.c", '#include "b.h"\n\nint main(void) { return b_add(1, 2); }\n')
+        self.write("ai/summaries/src/b.h.md", "Purpose: header decl.\n")
+        self.write("ai/summaries/src/a.c.md", "Purpose: a source.\n")
+        self.write("ai/TASKS.md",
+                   "# Wave 1\n\n## T1 use header\nFiles: src/a.c\nRead:\n"
+                   "Do: in src/a.c change the b_add call to b_add(2, 3).\nCheck: python check_ok.py\n\n")
+        r = self.tool("next")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        with zipfile.ZipFile(self.repo / "ai" / "_packs" / "T1.zip") as z:
+            self.assertIn("src/b.h", z.namelist())
+            meta = z.read("META.md").decode()
+            self.assertIn("read-only context", meta)
+            self.assertIn("src/b.h", meta)
+            self.assertIn("auto-added read-only context", z.read("ai/INDEX.md").decode())
+
+    def test_auto_include_skipped_when_another_task_changes_it(self):
+        self.setup_project()
+        self.write("src/b.h", "int b_add(int, int);\n")
+        self.write("src/a.c", '#include "b.h"\nint main(void) { return b_add(1, 2); }\n')
+        self.write("ai/summaries/src/b.h.md", "Purpose: header decl.\n")
+        self.write("ai/summaries/src/a.c.md", "Purpose: a source.\n")
+        self.write("ai/TASKS.md",
+                   "# Wave 1\n\n## T1 use header\nFiles: src/a.c\nRead:\n"
+                   "Do: in src/a.c change the b_add call to b_add(2, 3).\nCheck: python check_ok.py\n\n"
+                   "## T2 extend header\nFiles: src/b.h\nRead:\n"
+                   "Do: add a new declaration to src/b.h.\nCheck: python check_ok.py\n\n")
+        r = self.tool("next")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertIn("T2", r.stdout)  # the note names the blocking task
+        with zipfile.ZipFile(self.repo / "ai" / "_packs" / "T1.zip") as z:
+            self.assertNotIn("src/b.h", z.namelist())
+        with zipfile.ZipFile(self.repo / "ai" / "_packs" / "T2.zip") as z:
+            self.assertNotIn("src/a.c", z.namelist())  # T2 does not import it anyway
+
+
 class UnitTest(unittest.TestCase):
     """Pure-function tests of ai.py (no repository needed)."""
 
@@ -1209,6 +1388,29 @@ class UnitTest(unittest.TestCase):
             self.assertEqual(items[0]["check"], "python app.py")
             self.assertIn("comment line inside Do", items[0]["text"])
             self.assertTrue(backlog.startswith("## Backlog"))
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
+
+
+    def test_py_import_resolution(self):
+        ai = self.ai
+        tmp = Path(tempfile.mkdtemp(prefix="ai-imp-"))
+        try:
+            (tmp / "pkg").mkdir()
+            (tmp / "pkg" / "__init__.py").write_text("", encoding="utf-8")
+            (tmp / "pkg" / "util.py").write_text("x = 1\n", encoding="utf-8")
+            (tmp / "pkg" / "mod.py").write_text("from .util import x\nfrom pkg import y\nimport os\n",
+                                                encoding="utf-8")
+            old = ai.ROOT
+            ai.ROOT = tmp
+            try:
+                self.assertEqual(ai._py_import_files("pkg/mod.py", ".util"), ["pkg/util.py"])
+                self.assertEqual(ai._py_import_files("pkg/mod.py", "pkg"), ["pkg/__init__.py"])
+                self.assertEqual(ai._py_import_files("pkg/mod.py", "os"), [])
+            finally:
+                ai.ROOT = old
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 

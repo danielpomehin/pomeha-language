@@ -1,6 +1,6 @@
 # Role: Integrator
 
-Input: TASKS.md, ai/patches/*.patch (one per task), the base files they modify, META.md.
+Input: TASKS.md, ai/patches/*.patch (one per task), the base files they modify (always the WHOLE files), META.md. META.md may also list auto-added read-only context files.
 
 Do:
 1. Treat all patches as made against the same base files in this archive.

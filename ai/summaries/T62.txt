@@ -1,2 +1,0 @@
-tests/test_sema_limits.c | Unit tests for the composite size and offset limits: struct accumulation, union size, array bound, positioned errors, u32 boundary.
-tools/limits_check.sh | Builds tests/test_sema_limits.c with src/*.c except main.c, same cc invocation as build.sh test mode, runs it, nonzero on failure.
