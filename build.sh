@@ -2,9 +2,9 @@
 # Build script for the pomeha compiler.
 # Plain POSIX sh and cc only: no make, no third-party build tools.
 # Compiles every source in src/, so new compiler modules need no build changes.
-# ./build.sh test: build every tests/test_*.c together with all src/*.c
-# except src/main.c into build/ and run each binary; any non-zero exit
-# fails the run (docs/testing.md, layer 1).
+# ./build.sh test [name]: every suite tests/test_*.c or tests/test_*/*.c is built
+# together with src/*.c (except the driver src/main*.c) and run; any non-zero
+# exit fails the run (docs/testing.md, layer 1).
 set -e
 cd "$(dirname "$0")"
 
@@ -13,25 +13,23 @@ if [ "$1" = "test" ]; then
     status=0
     srcs=""
     for s in src/*.c; do
-        if [ "$s" != "src/main.c" ]; then
-            srcs="$srcs $s"
-        fi
+        case "$s" in
+            src/main.c|src/main_*.c) ;;
+            *) srcs="$srcs $s" ;;
+        esac
     done
-    for t in tests/test_*.c; do
-        if [ ! -f "$t" ]; then
+    for t in tests/${2:-test_*}.c tests/${2:-test_*}/; do
+        if [ -f "$t" ]; then
+            name=$(basename "$t" .c)
+            files="$t"
+        elif [ -d "$t" ]; then
+            name=$(basename "$t")
+            files="${t}*.c"
+        else
             continue
         fi
-        bin="build/$(basename "$t" .c)"
-        cc -std=c11 -O2 -Wall -Wextra -o "$bin" "$t" $srcs || status=1
-    done
-    for t in tests/test_*.c; do
-        if [ ! -f "$t" ]; then
-            continue
-        fi
-        bin="build/$(basename "$t" .c)"
-        if [ -f "$bin" ]; then
-            "$bin" || status=1
-        fi
+        rm -f "build/$name"
+        cc -std=c11 -O2 -Wall -Wextra -o "build/$name" $files $srcs && "build/$name" || status=1
     done
     exit $status
 fi

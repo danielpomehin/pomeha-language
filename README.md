@@ -94,16 +94,16 @@ QEMU and OVMF are test-only infrastructure and never enter any shipped artifact.
 
 ```
 docs/         syntax.md, architecture.md, backend.md, testing.md, selfhosting.md
-src/          compiler sources (C11): main.c, lexer.c/.h, parser.c/.h, sema.c/.h, codegen.c/.h, pe.c, elf.c
-tests/        test_<module>.c unit tests (lexer, parser, parser_union, sema, codegen, elf, pe); samples uefi_main.pomeha, linux_main.pomeha; selfhost/corpus/ runnable programs
+src/          compiler sources (C11); a module X is X_*.c plus X_priv.h
+tests/        unit test suites test_<name>/ or test_<name>.c; samples uefi_main.pomeha, linux_main.pomeha; selfhost/corpus/ runnable programs
 tools/        check.sh, uefi_check.sh, linux_check.sh, corpus_check.sh
-ai/           the whole AI workflow system in one folder: ai.py, prompts, USAGE.md, plus project context (PROJECT.md, INDEX.md, BACKLOG.md, LOG.md, TASKS.md, summaries, history)
+ai.py         the AI workflow in one script; its state is in .ai/
 build.sh      build script
 ```
 
 ## AI-assisted workflow
 
-Development runs as a file-driven loop: `python ai/ai.py next` packs the relevant context into `ai/_packs/`, the AI returns a git patch, you apply it with `git apply --recount <path>`, run tests, commit, then `python ai/ai.py done`. See [ai/USAGE.md](ai/USAGE.md).
+Development runs through `python3 ai.py`: it prepares one file per chat, picks up the reply, writes the file, runs the checks and commits. Each task changes exactly one file.
 
 ## Documentation
 

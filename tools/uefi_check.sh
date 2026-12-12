@@ -37,7 +37,7 @@ fail() {
     exit 1
 }
 
-# Exit 77 = skipped (the ai/ workflow reports it as "NOT VERIFIED", not as a pass).
+# Exit 77 = skipped (ai.py reports it as "NOT VERIFIED", not as a pass).
 # Set UEFI_REQUIRED=1 to make a missing QEMU or OVMF a failure instead.
 skip() {
     if [ "${UEFI_REQUIRED:-0}" = 1 ]; then
