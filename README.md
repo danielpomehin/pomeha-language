@@ -101,10 +101,6 @@ ai.py         the AI workflow in one script; its state is in .ai/
 build.sh      build script
 ```
 
-## AI-assisted workflow
-
-Development runs through `python3 ai.py`: it prepares one file per chat, picks up the reply, writes the file, runs the checks and commits. Each task changes exactly one file.
-
 ## Documentation
 
 - [docs/syntax.md](docs/syntax.md) — normative v0.1 syntax, type rules, EBNF grammar, annotated example

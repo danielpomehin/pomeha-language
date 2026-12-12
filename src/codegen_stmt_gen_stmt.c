@@ -2,6 +2,26 @@
 
 #include "codegen_stmt_priv.h"
 
+/* 1 when the expression subtree contains a call. Only a call can order
+   its effects against the assignment's store (docs/syntax.md §8.3), so
+   only a call under the target's address can make the emission order
+   observable. Literal nodes cannot appear in an lvalue and size_of
+   folds at compile time, so the walk covers the node kinds an lvalue
+   can contain. */
+static int expr_has_call(const Expr *e)
+{
+    if (!e) return 0;
+    switch (e->kind) {
+    case EX_CALL: return 1;
+    case EX_FIELD: return expr_has_call(e->u.fld.base);
+    case EX_INDEX: return expr_has_call(e->u.idx.base) ||
+                          expr_has_call(e->u.idx.index);
+    case EX_UNARY: return expr_has_call(e->u.un.operand);
+    case EX_CAST: return expr_has_call(e->u.cast.operand);
+    default: return 0;
+    }
+}
+
 int gen_stmt(Codegen *g, const Stmt *st)
 {
     switch (st->kind) {
@@ -44,6 +64,23 @@ int gen_stmt(Codegen *g, const Stmt *st)
         CGVar *v;
         CGGlob *gl;
         if (!t) return 1;
+        /* pinned order: target address first, then the right side, then
+           the store. Only a call under the target's address can make the
+           order observable, so only such a target takes the early path;
+           every other target keeps the previous sequence below — the
+           right side first, then the store (syntax.md §8.3) — which is
+           the byte-identical output the task pins for programs without
+           side effects in the target or the right-hand side, and the
+           expectation test_codegen_align puts on its byte patterns
+           (o.i.x = 4, m.b = 6, d.t.x = 7). The address register stays
+           untouched from its lea to the store. */
+        if (st->u.assign.target->kind != EX_IDENT &&
+            expr_has_call(st->u.assign.target)) {
+            if (gen_addr(g, st->u.assign.target, RG_RCX, 0)) return 1;
+            if (gen_value_reg(g, st->u.assign.value, t, RG_RAX, 0)) return 1;
+            mov_mr(g, RG_RCX, 0, RG_RAX, t->t.width);
+            return 0;
+        }
         /* the right side first, then the store (syntax.md §8.3) */
         if (gen_value_reg(g, st->u.assign.value, t, RG_RAX, 0)) return 1;
         if (st->u.assign.target->kind == EX_IDENT) {
