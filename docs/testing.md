@@ -11,7 +11,7 @@ Decided test approach for the pomeha compiler (task T4). All testing runs on pla
 3. **Integration tests, Linux target (native).** `tests/linux_main.pomeha` is compiled to the Linux target and run directly on the host; its exit code is checked (`sh tools/linux_check.sh`). A faulty sample terminates by signal, which the check also detects.
 4. **Corpus (host).** `tests/selfhost/corpus/a[2-9]_*.pomeha` are runnable programs, each returning 0 from `main` when all its internal checks pass; `sh tools/corpus_check.sh` compiles every one for Linux, runs it and checks the exit code 0, and compiles it for UEFI. `a1_*` are the compile-error samples for structs (diagnostics are checked by the unit tests).
 
-`sh tools/check.sh` runs the whole chain in order (unit tests, Linux check, corpus, UEFI check) and stops at the first failure. If QEMU or OVMF is missing, the last step exits 77 (skipped, not verified) and so does `check.sh`; the ai/ workflow reports that as NOT VERIFIED.
+`sh tools/check.sh` runs the whole chain in order (unit tests, Linux check, corpus, UEFI check) and stops at the first failure. If QEMU or OVMF is missing, the last step exits 77 (skipped, not verified) and so does `check.sh`; ai.py reports that as NOT VERIFIED.
 
 QEMU and OVMF are test-only infrastructure. They never enter the compiler, the runtime, the language output, or any shipped artifact; everything shipped keeps the zero-dependency rule. Only layer 2 needs QEMU/OVMF installed on the test machine.
 
@@ -45,3 +45,8 @@ sh tools/corpus_check.sh
 sh tools/uefi_check.sh # needs qemu-system-x86_64 and OVMF; exits 77 (SKIPPED) if they are missing, UEFI_REQUIRED=1 makes that a failure
 sh tools/check.sh      # all of the above in order
 ```
+
+## Suite layout
+
+A suite is `tests/test_<name>.c` or a directory `tests/test_<name>/` whose `*.c` files
+are linked into one binary. `./build.sh test test_<name>` runs one suite.

@@ -1,5 +1,0 @@
-src/codegen.h | Declares codegen_set_sema: publishes stage 3 layout-fact rows to stage 4 for the run.
-src/codegen_layout.c | ty_of_ast, cg_member_layout, cg_union_size/cg_union_align consume sema rows via sema_row_of; formulas stay as the single no-rows fallback.
-src/main.c | cmd_build passes sm.stbl/sm.nstbl to codegen_set_sema between codegen_init and codegen_run.
-docs/backend.md | Pipeline section: stage 4 consumes the sema layout-fact rows; bytes identical; formula is the no-rows fallback.
-ai/summaries/T61.txt | Summary lines of the files this task changed, one per line, path | summary.

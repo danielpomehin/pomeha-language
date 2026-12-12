@@ -124,3 +124,9 @@ No bootstrap tooling, no self-hosting features, and no design effort are spent n
 - Semantic rule set and type system: language design tasks, not architecture.
 - Optimization passes: absent in v0; would slot between semantic and codegen.
 - Byte-level PE32+/ELF64 layout and startup stubs: decided in docs/backend.md §6-§7; implemented inside the target files.
+
+## Source file layout
+
+A large module `X` is several files `src/X_<first function>.c` sharing `src/X_priv.h`
+(types, constant tables, prototypes of everything the parts share). Files stay within
+300 lines and 16 000 bytes.

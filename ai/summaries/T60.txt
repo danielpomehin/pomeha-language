@@ -1,3 +1,0 @@
-src/sema.c | Stage-3 semantic checks: name resolution, constants, expression typing, statements, union literal and member checks, size_of; layout lives in sema_layout.c.
-src/sema_internal.h | Stage-3 shared file-static internals: first-error recording and err_buf helpers, slice_eq, name_is, check_type context enum and layout prototypes.
-src/sema_layout.c | Composite layout area: struct and union resolution, type_size_align, struct field-offset accumulation, union layout facts and union size, sema_check_union_decl.

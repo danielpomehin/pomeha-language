@@ -1,1 +1,0 @@
-tests/test_codegen_stack.c | Pipeline-driven byte-pattern tests for stack-argument placement on both targets: caller outgoing stores at frame bottom, callee reads at frame+stack_arg_base.

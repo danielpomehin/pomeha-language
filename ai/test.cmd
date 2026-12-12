@@ -1,1 +1,0 @@
-sh tools/check.sh
