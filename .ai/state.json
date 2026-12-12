@@ -1,6 +1,90 @@
 {
- "project": "# PROJECT: pomeha (pomeha-language)\n## Goals and priorities\n- Compiled systems programming language \"pomeha\"; source files use `.pomeha`.\n- End goal: user builds a 64-bit OS from scratch, booting via UEFI on x86_64 bare metal.\n- Priorities in order:\n  1. Minimal memory consumption.\n  2. Speed / performance.\n  3. Explicitness: no hidden or implicit behavior.\n  4. Optimized for AI-assisted development: simple, predictable, token-efficient.\n  5. Minimal core: nothing enters the language unless its absence hurts performance.\n- Audience: the user only; no other users to target.\n## Stack\n- Compiler first written in C (dependency-free), later self-hosted: rewritten in pomeha.\n- Zero third-party dependencies anywhere: compiler, runtime and language output use no C libraries, no assembler, no bindings to other languages.\n## Run/Test/Build\n- Build on host: build.sh (POSIX sh) compiles all src/*.c with cc -std=c11 -O2 into build/pomeha; no make, no third-party tools.\n- Tests: host C unit tests per compiler module; UEFI integration in QEMU+OVMF; native Linux target for integration runs; QEMU+OVMF are test-only infrastructure (docs/testing.md).\n## Conventions\n- Naming: language \"pomeha\", repo \"pomeha-language\", sources \"*.pomeha\".\n- Project context and docs in English for token efficiency; chat with user in Russian.\n- Everything explicit; verbose clarity preferred over clever brevity.\n## Do not\n- No FFI, no C library support, no inline or external assembly, no bindings to other languages.\n- No third-party dependencies (0 deps).\n- No implicit conversions, implicit initialization or other hidden behavior.\n- Do not grow the language without need; check every feature against priorities 1-2.\n## Key decisions\n- Compiler must produce freestanding x86_64 code with no other-language tooling involved.\n- Settled: test infrastructure is QEMU+OVMF (test-only); Linux x86_64 is the second compiler target, UEFI x86_64 bare metal is the first; language syntax v0.1 chosen by AI per project goals, spec in docs/syntax.md.\n- Backend approach confirmed at the T5 doc lock review: docs/backend.md locked — direct x86_64 machine-code emission, one fixup pass, PE32+ MS x64 writer for UEFI (first target) and ELF64 SysV writer for Linux (second target); no .bss; entry is `fn main() -> i32` on both targets.\n- Explicitness wins over convenience, except where it hurts performance or memory.\n- Self-hosting is the long-term path; the C compiler is temporary.\n- Minimal-core composition: open, settled incrementally feature by feature against priorities 1-2.\n## File layout\n- One concern per file, at most 300 lines and 16000 bytes. Module X = src/X_*.c + src/X_priv.h.\n- A test suite is tests/test_<name>/*.c (+ suite.h) or tests/test_<name>.c; build.sh finds both.\n## Backlog\n- Decide assignment evaluation order; make ST_ASSIGN follow it; syntax.md 8.3; corpus a7.\n- Clean -Wconversion warnings in codegen and add the flag to build.sh.\n- Bounds-checked node pools and asserting offset helpers in codegen and elf test suites.\n- Sorted lookups instead of linear ones in sema and parser name tables.\n- ASan+UBSan run of the test build wired into tools/check.sh.\n- Reference baselines in tests/selfhost/reference/ from the C compiler.\n- Record: main stays C (not self-hosted); v1.0.0 = A4 syscall, self-hosting flip, cleanup.\n- Design UEFI runtime facilities, then A4 syscall, self-hosting port, tag v1.0.0.\n",
- "tasks": [],
+ "project": "# PROJECT: pomeha (pomeha-language)\n## Goals and priorities\n- Compiled systems programming language \"pomeha\"; source files use `.pomeha`.\n- End goal: user builds a 64-bit OS from scratch, booting via UEFI on x86_64 bare metal.\n- Priorities in order:\n  1. Minimal memory consumption.\n  2. Speed / performance.\n  3. Explicitness: no hidden or implicit behavior.\n  4. Optimized for AI-assisted development: simple, predictable, token-efficient.\n  5. Minimal core: nothing enters the language unless its absence hurts performance.\n- Audience: the user only; no other users to target.\n## Stack\n- Compiler first written in C (dependency-free), later self-hosted: rewritten in pomeha.\n- Zero third-party dependencies anywhere: compiler, runtime and language output use no C libraries, no assembler, no bindings to other languages.\n## Run/Test/Build\n- Build on host: build.sh (POSIX sh) compiles all src/*.c with cc -std=c11 -O2 into build/pomeha; no make, no third-party tools.\n- Tests: host C unit tests per compiler module; UEFI integration in QEMU+OVMF; native Linux target for integration runs; QEMU+OVMF are test-only infrastructure (docs/testing.md).\n## Conventions\n- Naming: language \"pomeha\", repo \"pomeha-language\", sources \"*.pomeha\".\n- Project context and docs in English for token efficiency; chat with user in Russian.\n- Everything explicit; verbose clarity preferred over clever brevity.\n## Do not\n- No FFI, no C library support, no inline or external assembly, no bindings to other languages.\n- No third-party dependencies (0 deps).\n- No implicit conversions, implicit initialization or other hidden behavior.\n- Do not grow the language without need; check every feature against priorities 1-2.\n## Key decisions\n- Compiler must produce freestanding x86_64 code with no other-language tooling involved.\n- Settled: test infrastructure is QEMU+OVMF (test-only); Linux x86_64 is the second compiler target, UEFI x86_64 bare metal is the first; language syntax v0.1 chosen by AI per project goals, spec in docs/syntax.md.\n- Backend approach confirmed at the T5 doc lock review: docs/backend.md locked — direct x86_64 machine-code emission, one fixup pass, PE32+ MS x64 writer for UEFI (first target) and ELF64 SysV writer for Linux (second target); no .bss; entry is `fn main() -> i32` on both targets.\n- Explicitness wins over convenience, except where it hurts performance or memory.\n- Self-hosting is the long-term path; the C compiler is temporary.\n- Minimal-core composition: open, settled incrementally feature by feature against priorities 1-2.\n- Assignment evaluation order pinned (spec v0.5): in `target = rhs` the target address is evaluated first, then the right-hand side, then the store; the order is fixed and observable, cost equals the reverse order.\n## File layout\n- One concern per file, at most 300 lines and 16000 bytes. Module X = src/X_*.c + src/X_priv.h.\n- A test suite is tests/test_<name>/*.c (+ suite.h) or tests/test_<name>.c; build.sh finds both.\n## Backlog\n- Clean -Wconversion warnings in codegen and add the flag to build.sh.\n- Bounds-checked node pools and asserting offset helpers in codegen and elf test suites.\n- Sorted lookups instead of linear ones in sema and parser name tables.\n- ASan+UBSan run of the test build wired into tools/check.sh.\n- Reference baselines in tests/selfhost/reference/ from the C compiler.\n- Record: main stays C (not self-hosted); v1.0.0 = A4 syscall, self-hosting flip, cleanup.\n- Design UEFI runtime facilities, then A4 syscall, self-hosting port, tag v1.0.0.",
+ "tasks": [
+  {
+   "id": "T1",
+   "done": false,
+   "fails": 0,
+   "title": "pin assignment evaluation order in spec 8.3",
+   "write": [
+    "docs/syntax/04.md"
+   ],
+   "read": [
+    "docs/syntax.md"
+   ],
+   "after": [],
+   "check": "grep -q \"target address is evaluated first\" docs/syntax/04.md",
+   "do": "In section 8.3 (assignment statement) add the evaluation-order rule, exact wording: \"The target address is evaluated first, then the right-hand side, then the store. The order is fixed and observable; code may rely on it.\" Add one rationale sentence: the order is pinned for explicitness (priority 3); address-first costs the same as the reverse order, so speed and memory are unaffected (priorities 1-2). Change nothing else in the file. If section 8.3 is not in this file, report the actual location instead of guessing."
+  },
+  {
+   "id": "T2",
+   "done": false,
+   "fails": 0,
+   "title": "mirror the rule in syntax.md and bump spec version",
+   "write": [
+    "docs/syntax.md"
+   ],
+   "read": [
+    "docs/syntax/04.md"
+   ],
+   "after": [
+    "T1"
+   ],
+   "check": "grep -q \"target address is evaluated first\" docs/syntax.md",
+   "do": "Mirror the rule where docs/syntax.md carries assignment semantics: if the full section 8.3 text lives here, copy the wording from docs/syntax/04.md; otherwise add one line under the section 8 listing: \"8.3 assignment: the target address is evaluated first, then the right-hand side, then the store (docs/syntax/04.md)\". Update every spec version number stated in this file from v0.4 to v0.5. Change nothing else."
+  },
+  {
+   "id": "T3",
+   "done": false,
+   "fails": 0,
+   "title": "record v0.5 in the spec status",
+   "write": [
+    "docs/syntax/01.md"
+   ],
+   "read": [],
+   "after": [
+    "T1"
+   ],
+   "check": "grep -q \"v0.5\" docs/syntax/01.md",
+   "do": "Update the Status line: new spec version v0.5, date 2026-12-12, appending \"; assignment evaluation order pinned by task T1 (section 8.3)\". Keep the existing history text unchanged."
+  },
+  {
+   "id": "T4",
+   "done": false,
+   "fails": 0,
+   "title": "make ST_ASSIGN emission follow the pinned order",
+   "write": [
+    "src/codegen_stmt_gen_stmt.c"
+   ],
+   "read": [
+    "src/codegen_stmt_priv.h",
+    "src/codegen_expr_priv.h",
+    "src/codegen_internal.h"
+   ],
+   "after": [],
+   "check": "sh build.sh test",
+   "do": "In the ST_ASSIGN arm of gen_stmt make the emission order exactly: target address first (the gen_addr path), then the right-hand side value, then the store. If the ST_ASSIGN sequence is built in a codegen_expr_* helper, make the minimal reorder in that one file and say which file was changed. If an existing unit test pins the old order, update that expectation in the same task and say which test. Do not change AST, parser or sema. Programs without side effects in the target or the right-hand side must produce identical bytes as before."
+  },
+  {
+   "id": "T5",
+   "done": false,
+   "fails": 0,
+   "title": "corpus a7 proves the evaluation order",
+   "write": [
+    "tests/selfhost/corpus/a7_eval_order.pomeha"
+   ],
+   "read": [
+    "docs/syntax.md",
+    "tests/linux_main.pomeha"
+   ],
+   "after": [
+    "T4",
+    "T2"
+   ],
+   "check": "sh tools/corpus_check.sh",
+   "do": "Write a runnable corpus program in the style of the existing corpus files. Content: a global u64 log array with an append counter; a helper fn that appends a marker to the log and returns a value derived from its argument. main returns 0 only if all checks pass, otherwise a distinct nonzero code per failed check: (1) global array target with a call in the index expression and a call on the right-hand side - the log must record the index-call marker before the rhs-call marker; (2) struct field target through an array element whose index is a call, call on the right-hand side - same order assertion; (3) plain binding target with a call on the right-hand side - the rhs marker is recorded exactly once. Types and syntax per docs/syntax.md v0.5 section 8.3. tools/corpus_check.sh picks the file up automatically: Linux run must exit 0, UEFI compile must succeed."
+  }
+ ],
  "done": [],
  "checks": [
   "sh tools/check.sh"
