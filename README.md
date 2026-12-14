@@ -97,7 +97,6 @@ docs/         syntax.md, architecture.md, backend.md, testing.md, selfhosting.md
 src/          compiler sources (C11); a module X is X_*.c plus X_priv.h
 tests/        unit test suites test_<name>/ or test_<name>.c; samples uefi_main.pomeha, linux_main.pomeha; selfhost/corpus/ runnable programs
 tools/        check.sh, uefi_check.sh, linux_check.sh, corpus_check.sh
-ai.py         the AI workflow in one script; its state is in .ai/
 build.sh      build script
 ```
 
