@@ -16,10 +16,11 @@ A minimal, fully explicit systems programming language for x86_64 bare metal —
 4. AI-assisted development — simple, predictable, token-efficient
 5. Minimal core — nothing enters the language unless its absence hurts performance
 
-## Language at a glance (v0.4)
+## Language at a glance (v0.5)
 
-- 14 keywords, 9 primitive types: `bool`, `i8 i16 i32 i64`, `u8 u16 u32 u64`
+- 15 keywords, 9 primitive types: `bool`, `i8 i16 i32 i64`, `u8 u16 u32 u64`
 - Raw pointers `*T`, fixed-size arrays `[N]T`, `struct` records, untagged `union`s and the compile-time `size_of(T)`; composites are storage (no whole-composite copy, pass, or return); no floats, strings, enums or generics
+- One `builtin fn` declaration (`syscall`, Linux target only): the raw x86_64 `syscall` instruction for the freestanding runtime — number in RAX, args in RDI, RSI, RDX, R10, R8, R9, result in RAX (v0.5)
 - Everything explicit: mandatory type annotations and initializers, explicit `as` casts, explicit `*` and `&`, `bool` conditions, explicit `return`
 - No implicit conversions, no truthiness, no short-circuit (`&` `|` `^` on bool are eager; `==` `!=` on bool compare raw bytes), no shadowing, no overloading, no inference for typed values
 - Control flow only via `if` / `while` / `break` / `continue` / `return`; braces always mandatory
@@ -97,7 +98,6 @@ docs/         syntax.md, architecture.md, backend.md, testing.md, selfhosting.md
 src/          compiler sources (C11); a module X is X_*.c plus X_priv.h
 tests/        unit test suites test_<name>/ or test_<name>.c; samples uefi_main.pomeha, linux_main.pomeha; selfhost/corpus/ runnable programs
 tools/        check.sh, uefi_check.sh, linux_check.sh, corpus_check.sh
-ai.py         the AI workflow in one script; its state is in .ai/
 build.sh      build script
 ```
 

@@ -2,10 +2,27 @@
 
 #include "lexer_priv.h"
 
+/* v0.5 reserves the keyword "builtin" (syntax.md §3.3, 15 keywords). The kind
+   list in lexer.h is frozen — TK_EOF == 55 is pinned by a static assert and
+   all 56 slots are taken — so the dedicated kind for this word is the one
+   free u8 slot past that list, defined here (this task cannot edit a
+   header). */
+enum { TK_BUILTIN = 56 };
+
 /* Kind of the reserved word matching s[0..len), or -1. */
 int reserved_lookup(const u8 *s, u32 len)
 {
     u32 i;
+
+    /* "builtin" (v0.5): exact case-sensitive whole-word match, the same rule
+       as the table below; no libc call. */
+    if (len == 7) {
+        u32 j;
+        for (j = 0; j < 7 && (u8)"builtin"[j] == s[j]; j++) {}
+        if (j == 7)
+            return TK_BUILTIN;
+    }
+
     for (i = 0; i < 23; i++) {
         if (RESERVED[i].len == len) {
             u32 j;
