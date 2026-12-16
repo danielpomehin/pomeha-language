@@ -143,7 +143,16 @@ typedef struct {
     u8   kind;     /* DeclKind */
     u8   mut;      /* DE_LET: 1 = 'let mut'; else 0 */
     u8   is_union; /* DE_STRUCT: 1 = union declaration (docs/ast.md §7.1); else 0 */
-    u8   pad;      /* always written as 0, never read */
+    union {
+        u8 is_builtin; /* DE_FN: 1 = 'fn builtin' form (syntax.md §6.4), bodyless;
+                          else 0; offset 3 (docs/ast/03.md §7, T70); the parser
+                          sets it from the written form (T76), default 0 */
+        u8 pad;        /* byte 3's former name: decl_fill (parser_decl_fill.c)
+                          still writes 'd->pad = 0' — exactly this flag's default
+                          0 — so that name must keep compiling; switch that site
+                          to 'd->is_builtin = 0' and drop this alias in T76 */
+    };                 /* both names are the same byte, so every existing field
+                          offset and the total size stay unchanged */
     Span span;     /* START of the node: the span of the 'fn' / 'let' /
                       'struct' / 'union' token */
     union {

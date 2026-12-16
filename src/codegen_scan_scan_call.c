@@ -30,7 +30,18 @@ void scan_call(Codegen *g, const Expr *e)
         return;
     }
     {
-        u32 ob = call_out_bytes(g->tgt, e->u.call.nargs);
+        /* A callee declared 'fn builtin' (Decl.is_builtin, T75) is a
+           register-only call: all seven u64 arguments land in registers
+           (docs/backend.md §3.1), so it plans no stack slot, no home
+           space and no stack-adjustment budget — the outgoing-call
+           contribution is 0 at any argument count. The syscall number
+           (argument 0) is just another argument to the scan; which
+           register each argument takes is the emission's concern (T77).
+           Non-builtin callees keep the existing classification. */
+        CGFn *f = e->u.call.callee->kind == EX_IDENT
+                      ? fn_by_name(g, e->u.call.callee->u.name) : NULL;
+        u32 ob = (f && f->decl->is_builtin)
+                     ? 0 : call_out_bytes(g->tgt, e->u.call.nargs);
         if (ob > cg.outbytes) cg.outbytes = ob;
         if (e->u.call.nargs > CG_MAX_ARGS) {
             fail(g, "too many call arguments");
@@ -198,7 +209,11 @@ int scan_stmt(Codegen *g, const Stmt *st, u32 *temps)
         u32 ob;
         if (!f) return fail(g, "internal: call of unknown function");
         if (st->u.call.nargs > CG_MAX_ARGS) return fail(g, "too many call arguments");
-        ob = call_out_bytes(g->tgt, st->u.call.nargs);
+        /* builtin callee (Decl.is_builtin, T75): register-only, outgoing
+           call contribution 0 — no stack slot, no home space, no
+           stack-adjustment budget, the rule scan_call applies; non-builtin
+           calls keep the existing classification */
+        ob = f->decl->is_builtin ? 0 : call_out_bytes(g->tgt, st->u.call.nargs);
         if (ob > cg.outbytes) cg.outbytes = ob;
         t = 1;
         for (i = 0; i < st->u.call.nargs; i++) {

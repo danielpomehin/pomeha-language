@@ -186,4 +186,7 @@ int lvalue_form(const Expr *e);
 const Type *type_expr(Sema *sm, const Expr *e, const Type *want);
 void walk_decl(Sema *sm, const Decl *d);
 
+/* Validates the `fn builtin` exact signature (docs/syntax.md §6.4) — one rule, one message. */
+void sema_check_builtin(Sema *sm, const Decl *d);
+
 #endif /* POMEHA_SEMA_INTERNAL_H */

@@ -4,7 +4,11 @@
 
 /* ---- declarations (docs/syntax.md §6.1, §5, §12.2) ---- */
 /* function_definition = "fn" identifier "(" [ parameter_list ] ")"
-                         [ return_clause ] block */
+                         [ return_clause ] block
+   the 'fn builtin' form (docs/syntax.md §6.4) takes the reserved word
+   'builtin' before the name and ends with ';' — no body; the word is
+   never valid as a name, so two identifiers in a row after 'fn'
+   identify the form */
 void parse_fn_decl(Parser *ps, Decl *d)
 {
     Span span = cur_tok(ps)->span;
@@ -14,8 +18,17 @@ void parse_fn_decl(Parser *ps, Decl *d)
     Param *params = NULL;
     Type *ret = NULL;
     Block *body;
+    u8 is_builtin = 0;
 
     adv(ps);
+    /* the reserved word is accepted exactly once, here: it sits between
+       'fn' and the name, so an identifier followed by another identifier
+       means the first one was 'builtin'; a second 'builtin' reaches
+       expect_ident and fails there, on the existing reserved-word path */
+    if (cur_kind(ps) == TK_IDENT && peek_kind(ps) == TK_IDENT) {
+        is_builtin = 1;
+        adv(ps);
+    }
     if (!expect_ident(ps, &name, "identifier after 'fn'"))
         return;
     lp = ps->pos;
@@ -65,9 +78,21 @@ void parse_fn_decl(Parser *ps, Decl *d)
         if (ps->err)
             return;
     }
-    body = parse_block(ps);
-    if (ps->err)
-        return;
+    if (is_builtin) {
+        /* the builtin form ends with ';' and takes no body; a '{' is
+           reported at its own position through the standard funnel */
+        if (cur_kind(ps) == TK_LBRACE) {
+            err_at_cur(ps, "a builtin declaration takes no body");
+            return;
+        }
+        if (!expect(ps, TK_SEMI, "';'"))
+            return;
+        body = NULL;
+    } else {
+        body = parse_block(ps);
+        if (ps->err)
+            return;
+    }
     decl_fill(d, (u8)DE_FN, 0, 0, span);
     d->u.fn.name = name;
     d->u.fn.ret = ret;
@@ -75,6 +100,9 @@ void parse_fn_decl(Parser *ps, Decl *d)
     d->u.fn.nparams = nparams;
     d->u.fn.pad = 0;
     d->u.fn.body = body;
+    /* decl_fill zeroes byte 3 through the former pad alias; the written
+       form sets the flag here (T76) */
+    d->is_builtin = is_builtin;
 }
 
 /* global_let = "let" [ "mut" ] identifier ":" type "=" const_initializer
